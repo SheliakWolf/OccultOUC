@@ -1,0 +1,13 @@
+SEP C sources are from the unmodified src directory in the sep 1.4.1 source distribution.
+https://pypi.org/project/sep/1.4.1/
+Source SHA-256 a0c8324ab66ee716080472cb212e4303e6c3e33b0d43763075b20d4cab793b25
+License files are in sep/licenses. OccultAstro.dll can be rebuilt and replaced independently.
+
+ERFA 2.0.1 is from liberfa/erfa in the pyerfa 2.0.1.5 source distribution.
+https://pypi.org/project/pyerfa/2.0.1.5/
+Source SHA-256 17d6b24fe4846c65d5e7d8c362dcb08199dc63b30a236aedd73875cc83e1f6c0
+The erfa directory contains the unmodified C files and headers used by this build, including its leap-second table and license.
+
+The DOP853 coefficient table in ../dop853.inc is from scipy/integrate/_ivp/dop853_coefficients.py in SciPy 1.15.3.
+https://github.com/scipy/scipy/blob/v1.15.3/scipy/integrate/_ivp/dop853_coefficients.py
+The SciPy license is distributed in notices/scipy-DOP853.txt.

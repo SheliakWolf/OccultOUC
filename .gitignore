@@ -1,0 +1,17 @@
+/work/
+/outputs/
+/data/
+/sample/
+/example-report/
+*.fits
+*.fit
+*.fts
+*.zip
+*.exe
+*.dll
+*.obj
+*.lib
+*.exp
+*.pdb
+*.log
+/.vs/

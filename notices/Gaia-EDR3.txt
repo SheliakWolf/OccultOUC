@@ -1,0 +1,26 @@
+OccultOUC Gaia EDR3 精简索引 · 2026-11-11
+
+筛选：赤纬 >= -55°，Gaia G <= 16.5。包含所有赤经和北天极；按源记录的千分之一等精度筛选，缺失 G 的记录不纳入。
+94446574 条，52200 个 1°×1°分区。没有为进一步减小体积而按天区密度丢弃入选恒星。
+sky.bin 437451214 字节，sky-index.npy 777728 字节；其余为少量说明与元数据。
+
+来源：Tycho 分发的 catalog_grappa3e 十字节精简格式。该格式不同于 IMCCE 原始 52 字节 GRAPPA3E，且缺少 source_id、自行、视差、颜色及 RUWE。输入只读，完整上游表不随发行版分发。
+本地编码解码为：G=(uint16[0]-5731)/1000；5731 表示缺失；RA=(uint32[6]-91300)/1e7 度；Dec=(int32[2]-88200)/1e7 度。本地星等偏置用公开 SWEET-Cat 的 11 Com、K2-98、GJ 3293 样本交叉核对，解得 G=4.437、12.030、10.987，与公开 Gaia G=4.4373、12.0307、10.988 在源量化精度内一致。位置与所属分区逐条检查；分区边界上不足 0.036 角秒的编码舍入余量允许钳入边界。
+
+位置沿用 EDR3 的 ICRS / J2016.0 参考历元；本地数据缺少自行，未进行逐星历元传播。高自行星可能不匹配，不将此数据宣称为完整 Gaia 测量精度。匹配 RMS 只是场内拟合残差。G 不等于 APASS V；程序将二者分开输出，G 不用于 V 零点。
+紧凑格式：每条两项分区内 uint16 位置（量化步长约0.055角秒），一项 uint16 (G+5)*1000。按字节平面排列，RA作无损相邻差分，再按分区独立压缩。位置量化之外的差分、字节排列和压缩均可逆。Zlib 每区保留 Adler-32，manifest.json 保留全文件 SHA-256。读取仅访问搜索天区对应的分区；不加载整表。
+
+数据与研究归属：ESA Gaia mission；Gaia Data Processing and Analysis Consortium (DPAC)；GRAPPA3E 编制者；Tycho Tracker 数据分发。Gaia EDR3 说明和使用注意事项应查阅上游资料。本软件仅提供上述本地子集，不代表官方完整 Gaia 档案。
+Gaia 官方 EDR3 数据模型（G波段、坐标与历元）：
+https://gea.esac.esa.int/archive/documentation/GEDR3/Gaia_archive/chap_datamodel/sec_dm_main_tables/ssec_dm_gaia_source.html
+Gaia / DPAC：
+https://www.cosmos.esa.int/gaia
+https://www.cosmos.esa.int/web/gaia/dpac/consortium
+GRAPPA3E 原始格式说明（不能直接套用到本机十字节格式）：
+https://ftp.imcce.fr/pub/catalogs/GRAPPA3E/GRAPPA3E_En_V3.0.pdf
+Tycho 星表分发：
+https://www.tycho-tracker.com/download/
+公开星等交叉核对样本：
+https://sweetcat.iastro.pt/
+
+本轮查询公共校验天区的直接网络下载因 TLS/连接问题失败；未以未获取的网络记录作为数据依据。上述公开样本值来自可读取的研究团队公开表。观测序列及其坐标没有上传。
