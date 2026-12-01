@@ -1,6 +1,9 @@
 /work/
 /outputs/
 /data/
+/apass-dr9.tsv
+/MPCORB.DAT
+/catalog_grappa3e/
 /sample/
 /example-report/
 *.fits

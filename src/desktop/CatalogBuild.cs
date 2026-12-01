@@ -126,17 +126,62 @@ namespace OccultOUC
                 dest.WriteByte((byte)(check >> (8 * i)));
         }
 
-        public static void Build(string raw, string mpc, string output)
+        static void WriteTile(Stream db, uint[] index, int k, ushort[] values)
         {
-            if (Directory.Exists(output))
-                throw new IOException("请为星库选择新的目录");
-            string tmp = output + "." + Guid.NewGuid().ToString("N") + ".partial";
-            Directory.CreateDirectory(tmp);
-            uint[] index = new uint[180 * 360 * 3];
-            long stars = 0;
-            int tiles = 0, orbits = 0, skip = 0;
+            var packed = new byte[values.Length * sizeof(ushort)];
+            Buffer.BlockCopy(values, 0, packed, 0, packed.Length);
+            long pos = db.Position;
+            Zlib(db, packed);
+            index[k] = checked((uint)pos);
+            index[k + 1] = checked((uint)(db.Position - pos));
+            index[k + 2] = (uint)(values.Length / 3);
+        }
+
+        static void ReadVizier(string raw, Stream db, uint[] index)
+        {
+            var tiles = new List<ushort>[180 * 360];
+            bool header = false;
+            int lineNumber = 0;
+            foreach (string line in File.ReadLines(raw))
+            {
+                lineNumber++;
+                if (line.StartsWith("#INFO", StringComparison.OrdinalIgnoreCase) &&
+                    Regex.IsMatch(line, @"\b(ERROR|OVERFLOW)\b", RegexOptions.IgnoreCase))
+                    throw new InvalidDataException("VizieR 导出不完整：" + line);
+                if (string.IsNullOrWhiteSpace(line) || line.StartsWith("#"))
+                    continue;
+                var fields = line.Split('\t');
+                if (!header)
+                {
+                    if (line.TrimEnd() != "RAJ2000\tDEJ2000\tVmag")
+                        throw new InvalidDataException("APASS TSV 表头应为 RAJ2000、DEJ2000、Vmag（用制表符分隔）");
+                    header = true;
+                    continue;
+                }
+                if (line.TrimEnd() == "deg\tdeg\tmag" || (fields.Length == 3 && fields.All(f => f.Trim().Length > 0 && f.Trim().All(c => c == '-'))))
+                    continue;
+
+                double ra, dec, mag = double.NaN;
+                if (fields.Length != 3 ||
+                    !double.TryParse(fields[0], NumberStyles.Float, CultureInfo.InvariantCulture, out ra) || !Stats.Finite(ra) || ra < 0 || ra > 360 ||
+                    !double.TryParse(fields[1], NumberStyles.Float, CultureInfo.InvariantCulture, out dec) || !Stats.Finite(dec) || dec < -90 || dec > 90 ||
+                    (!string.IsNullOrWhiteSpace(fields[2]) && !double.TryParse(fields[2], NumberStyles.Float, CultureInfo.InvariantCulture, out mag)))
+                    throw new InvalidDataException("无效 APASS TSV 记录，行号：" + lineNumber);
+                if (ra == 360) ra = 0;
+                int r = (int)Math.Floor(ra), d = Math.Min(89, (int)Math.Floor(dec));
+                int tile = (d + 90) * 360 + r;
+                if (tiles[tile] == null) tiles[tile] = new List<ushort>();
+                tiles[tile].Add((ushort)Math.Round((ra - r) * 65535));
+                tiles[tile].Add((ushort)Math.Round((dec - d) * 65535));
+                tiles[tile].Add(mag >= 4 && mag <= 28 ? (ushort)Math.Round(mag * 100) : ushort.MaxValue);
+            }
+            for (int t = 0; t < tiles.Length; t++)
+                if (tiles[t] != null) WriteTile(db, index, t * 3, tiles[t].ToArray());
+        }
+
+        static void ReadLegacyZip(string raw, Stream db, uint[] index)
+        {
             using (var zip = ZipFile.OpenRead(raw))
-            using (var db = File.Create(Path.Combine(tmp, "sky.bin")))
             {
                 var match = new Regex(@"^de_([NS])(\d{3})/ra_(\d{3})$");
                 foreach (var file in zip.Entries)
@@ -167,19 +212,41 @@ namespace OccultOUC
                             values[3 * j + 2] = mag >= 4 && mag <= 28 ? (ushort)Math.Round(mag * 100) : ushort.MaxValue;
                         }
 
-                        byte[] packed = new byte[n * 6];
-                        Buffer.BlockCopy(values, 0, packed, 0, packed.Length);
-                        long pos = db.Position;
-                        Zlib(db, packed);
-                        index[k] = checked((uint)pos);
-                        index[k + 1] = checked((uint)(db.Position - pos));
-                        index[k + 2] = (uint)n;
-                        stars += n;
-                        tiles++;
+                        WriteTile(db, index, k, values);
                     }
                 }
             }
+        }
 
+        public static void Build(string raw, string mpc, string output)
+        {
+            if (Directory.Exists(output))
+                throw new IOException("请为星库选择新的目录");
+            string tmp = output + "." + Guid.NewGuid().ToString("N") + ".partial";
+            Directory.CreateDirectory(tmp);
+            try
+            {
+                BuildFiles(raw, mpc, tmp);
+                Directory.Move(tmp, output);
+            }
+            finally
+            {
+                if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+            }
+        }
+
+        static void BuildFiles(string raw, string mpc, string tmp)
+        {
+            var index = new uint[180 * 360 * 3];
+            bool legacy = string.Equals(Path.GetExtension(raw), ".zip", StringComparison.OrdinalIgnoreCase);
+            using (var db = File.Create(Path.Combine(tmp, "sky.bin")))
+            {
+                if (legacy) ReadLegacyZip(raw, db, index);
+                else ReadVizier(raw, db, index);
+            }
+            var counts = index.Where((value, k) => k % 3 == 2 && value != 0).ToArray();
+            if (counts.Length == 0) throw new InvalidDataException("APASS 输入中没有恒星记录");
+            int orbits = 0, skip = 0;
             using (var npy = new BinaryWriter(File.Create(Path.Combine(tmp, "sky-index.npy"))))
             {
                 string repr = "{'descr': '<u4', 'fortran_order': False, 'shape': (180, 360, 3), }";
@@ -230,8 +297,13 @@ namespace OccultOUC
             }
 
             var hashes = Directory.GetFiles(tmp).ToDictionary(p => Path.GetFileName(p), Hash);
-            Products.Json(Path.Combine(tmp, "manifest.json"), new { stars = stars, orbits = orbits, skipped_orbits = skip, apass_tiles = tiles, mpc_sha256 = Hash(mpc), apass_copy_sha256 = Hash(raw), created = DateTime.Today.ToString("yyyy-MM-dd"), V_offset_mmag = 5293, encoding = "1", files_sha256 = hashes });
-            Directory.Move(tmp, output);
+            Products.Json(Path.Combine(tmp, "manifest.json"), new {
+                stars = counts.Sum(n => (long)n), orbits = orbits, skipped_orbits = skip, apass_tiles = counts.Length,
+                apass_input_format = legacy ? "legacy-22-byte-zip" : "VizieR II/336/apass9 TSV",
+                mpc_sha256 = Hash(mpc), apass_copy_sha256 = Hash(raw),
+                created = DateTime.Today.ToString("yyyy-MM-dd"), V_offset_mmag = legacy ? (int?)5293 : null,
+                encoding = "1", files_sha256 = hashes
+            });
         }
 
         public static void BuildHG(string mpc, string data)

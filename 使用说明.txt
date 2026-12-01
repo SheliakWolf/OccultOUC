@@ -112,12 +112,11 @@ field.png / annotated.png / lightcurve.png / event.png  选择图文报告时生
 分享 HTML 时请连同同目录的图和数据一起复制，或直接分享单独的 PNG/CSV。
 
 附带数据与更新
-data 下文件合计约 315 MiB，来自你指定的本地 APASS/Tycho 和 MPCORB 快照。
-APASS：只遍历最外层 de_N*/de_S* 分区，不重复编码嵌套副本。共 40,062,139 条本地记录。每星 6 字节（格内两个量化坐标、0.01 mag 单位的 V 值或缺失码），分区压缩并索引。坐标量化步长约 0.055″。原 Tycho 22 字节格式的常量用分区边界、AAVSO 比较星及缓存的 UCAC4/APASS 光度交叉校验推定；V 按本地实测零点解码，不宣称复现官方 DR9 的毫星等值。本地目录的覆盖与官方完整 DR9 不一定相同。
-MPCORB：1,578,358 条，读取此份 DAT 未跳过有效行。保留编号、名称、历元、轨道根数及原轨道参考和计算者。orbit-hg.bin 按编号保存 H、G，供已知小行星视星等预测使用，缺测码不参与数值计算。data/MPC-notice.txt 保留文件头；data/manifest.json 记录原始数据摘要。
+本版从 VizieR 发布的 AAVSO APASS DR9 和 MPCORB.DAT 构建基础星库；体积与覆盖范围取决于输入。
+APASS：从 VizieR 表 II/336/apass9 导出 RAJ2000、DEJ2000、Vmag 三列 TSV，坐标使用十进制度，V 为 Johnson V 星等。按 1° 分区，每星用 6 字节保存两个分区内坐标和 0.01 mag 单位的 V 值。V 缺失时保留位置。
+MPCORB：保留编号、名称、历元、轨道根数及原轨道参考和计算者。orbit-hg.bin 按编号保存 H、G，供已知小行星视星等预测使用，缺测码不参与数值计算。data/MPC-notice.txt 保留文件头；data/manifest.json 记录原始数据摘要。
 APASS DR9，A. Henden 等 / AAVSO：https://www.aavso.org/apass
 星表资料：https://vizier.cds.unistra.fr/viz-bin/VizieR?-source=II/336
-Tycho 本地星表分发：https://www.tycho-tracker.com/download/
 轨道资料：Minor Planet Center 及原轨道计算者。MPCORB 的固定列规范与更新入口：
 https://docs.minorplanetcenter.net/mpc-ops-docs/orbits/minor-planet-orbit-format/
 https://www.minorplanetcenter.net/iau/MPCORB/MPCORB.DAT.gz
@@ -151,8 +150,8 @@ C# 桌面、采集、滑动叠加、回测、星历缓存和报告在 src/deskto
 & ".\OccultOUC.exe" "D:\obs\sequence" "D:\results" --reference "D:\obs\long.fits" --max-exposure 0.1 --target-pixel 1705.26 721.65
 按需加 --report 生成图文报告。其他可选参数：--ra、--dec（J2000 度），--scale（角秒/像素），--radius（孔径像素），--gain（电子/ADU）。
 命令行状态写入结果根目录的 run.log，异常详情写入 run-error.txt。
-星库重建：将一份原始 APASS 外层分区打成 ZIP（条目形如 de_N011/ra_093），在独立的新目录运行
-& ".\OccultOUC.exe" --build-catalog "apass-source.zip" "MPCORB.DAT" "new-data"
+星库重建：准备 VizieR 导出的 apass-dr9.tsv 和解压后的 MPCORB.DAT，使用从本版源码编译的程序，指定尚未创建的输出目录：
+& ".\OccultOUC.exe" --build-catalog "apass-dr9.tsv" "MPCORB.DAT" "new-data"
 核对 manifest.json、样本报告和参考星后，再替换程序旁的 data 目录。
 
 若需从同一份 MPCORB 重建 H/G 星等表，可执行 & ".\OccultOUC.exe" --build-hg "MPCORB.DAT" "new-data"。重建前会核对来源摘要和轨道记录。
