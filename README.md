@@ -19,14 +19,24 @@ OccultOUC.exe
 
 仓库提供源码。按像素指定目标时可以使用自己的 FITS 序列。要按天区匹配星表或按小行星编号计算位置，请在程序旁配置与此版本匹配的 `data` 目录。已有 r12 完整版的用户可以直接复制其中的 `data`。
 
-也可以使用自己的星表输入重建数据。以下命令在命令提示符中运行，两个输出目录在相应命令运行前须尚未创建：
+**准备输入。** 下表的文件名和目录名与后面的命令一致。
+
+| 输入 | 用途 | 格式和来源 |
+| --- | --- | --- |
+| `apass-source.zip` | 恒星定位和 V 波段参考星 | 从 Tycho 取得 APASS DR9，解开上游包，将 `de_N…`、`de_S…` 分区文件夹直接放在新 ZIP 的根层。打开 ZIP 应能看到形如 `de_N011/ra_093` 的条目。每条记录 22 字节，额外的顶层目录会导致构建器跳过分区。[Tycho 下载页](https://www.tycho-tracker.com/download/) |
+| `MPCORB.DAT` | 小行星轨道、名称和 H/G 参数 | 下载并解压 MPC 的定宽文本文件，保留文件头、分隔线和记录的列间距。[Minor Planet Center 下载](https://www.minorplanetcenter.net/iau/MPCORB/MPCORB.DAT.gz) |
+| `catalog_grappa3e\`（可选） | Gaia 星场匹配 | 解压 Tycho 分发的 Gaia EDR3 十字节分区版，参数指向直接包含 `de_…` 分区的目录。构建器读取从 `de_S054` 至 `de_N089` 各区的 `ra_000` 至 `ra_359` 文件。原始 GRAPPA3E 的 52 字节格式与此输入不兼容。[Gaia 索引说明](notices/Gaia-EDR3.txt) |
+
+**生成索引。** 在含有 `OccultOUC.exe` 和两个 DLL 的目录打开命令提示符，按顺序执行。若输入位于其他目录，请替换为实际路径。基础库和 Gaia 子库各自需要一个尚未创建的输出目录。
 
 ```bat
 start "" /wait OccultOUC.exe --build-catalog "apass-source.zip" "MPCORB.DAT" "data"
 start "" /wait OccultOUC.exe --build-gaia "catalog_grappa3e" "data\gaia"
 ```
 
-第一条命令需要 Tycho 格式的 APASS 分区 ZIP（每条记录 22 字节，条目如 `de_N011/ra_093`）和解压后的 MPCORB.DAT。第二条为可选步骤，需要 Tycho 格式的 Gaia EDR3 十字节分区目录。文件格式和来源见[使用说明](使用说明.txt)及 [Gaia 索引说明](notices/Gaia-EDR3.txt)。
+**检查结果。** 打开 `data/manifest.json`，确认 `apass_tiles`、`stars`、`orbits` 均大于零，并检查 `skipped_orbits`。基础库包含恒星数据和索引（`sky.bin`、`sky-index.npy`）、轨道和星等（`orbits.bin`、`orbit-hg.bin`）、名称表及 MPC 原始声明。可在 PowerShell 运行 `Get-FileHash .\data\orbits.bin -Algorithm SHA256`，与清单 `files_sha256` 中同名条目对照。
+
+若构建了 Gaia 子库，另查 `data/gaia/manifest.json` 中的 `stars`、`tiles`、`sky_sha256` 和 `index_sha256`。子库使用 Gaia G 波段，保留赤纬 −55° 及以北、有效 G 星等在 −5 至 16.5 的记录。更新现有星库时，先构建到新目录，核验后再启用。星表和轨道数据的署名与分发条件以各自来源为准。
 
 ## 验证构建
 
@@ -40,8 +50,22 @@ tests\gaia.cmd
 
 完整的 `tests\run.cmd` 另需 r12 的 `sample` 和 `data` 目录。`tests\mutual.cmd` 接受互掩标记 JSON 和测试输出目录作为前两个参数，并读取该配置引用的观测序列。
 
+## 作者与 AI 使用声明
+
+Required Notice: Copyright © 2026 Sheliak Wolf 和中国海洋大学行远天文台。
+
+OccultOUC 的项目自有代码主要使用 OpenAI 的 GPT 6.2 Astra 编写。随仓库提供的第三方代码及系数表保留上游作者署名，具体来源见[组件来源说明](src/native/vendor/ORIGIN.txt)。
+
 ## 许可证
 
 OccultOUC 自有代码及文档采用 **PolyForm Noncommercial License 1.0.0**。该协议允许为许可目的使用、修改和分发，无须公开自己的修改。再分发时须传递协议全文或官方链接，并保留适用的 Required Notice。协议范围以 [LICENSE](LICENSE) 为准。
 
-第三方材料保留各自的许可和版权声明。SEP 含 LGPL-3.0-or-later 代码，ERFA 及 SciPy 的 DOP853 系数表使用各自的 BSD 条款。SEP 可以修改，并通过上述构建命令重新链接天文计算库；允许为调试此类修改而进行逆向工程。第三方代码的复制、修改和再分发权利依其原协议。详见[组件来源](src/native/vendor/ORIGIN.txt)、[SEP 许可证](src/native/vendor/sep/licenses)、[ERFA 许可证](src/native/vendor/erfa/LICENSE)及 [SciPy 声明](notices/scipy-DOP853.txt)。
+| 第三方材料 | 适用许可 |
+| --- | --- |
+| SEP 1.4.1 的 `analyse.c`、`aperture.c`、`background.c`、`convolve.c`、`deblend.c`、`extract.c`、`lutz.c`、`extract.h`、`sep.h`、`sepcore.h` | 文件头指定 LGPL-3.0-or-later。`aperture.i` 由 `aperture.c` 包含，随 SEP 库分发。[SEP 源码与许可证](src/native/vendor/sep) |
+| SEP 的 `util.c` 和 `overlap.h` | `util.c` 中的 `fqcmp()` 和 `fqmedian()` 采用 LGPL，其余内容采用 MIT。`overlap.h` 源自 photutils，采用 BSD-3-Clause。[SEP 许可证](src/native/vendor/sep/licenses) |
+| ERFA 2.0.1 和 SciPy 1.15.3 的 DOP853 系数表（`src/native/dop853.inc`） | 各自采用 BSD 三条款，分发时保留上游版权、条件和免责声明。[ERFA 许可证](src/native/vendor/erfa/LICENSE) · [SciPy 声明](notices/scipy-DOP853.txt) |
+
+**分发含 SEP 的程序。** `OccultAstro.dll` 将 SEP 的目标文件与项目的天文计算代码链接在一起。SEP 及其在该库中的使用受 LGPL 约束。按本项目方式分发该 DLL 时，应随包提供匹配版本的 SEP 和本地天文计算源码、构建脚本、上游声明以及 GPLv3 和 LGPLv3 全文。接收者可编辑 `src/native/vendor/sep/` 中的源码，运行 `src\native\build-astro.cmd`，然后用生成的 DLL 启动桌面程序。[LGPLv3 第 4 条](src/native/vendor/sep/licenses/LGPL_LICENSE.txt) · [GPLv3 全文](src/native/vendor/sep/licenses/GPL-3.0.txt)
+
+项目作者明确允许接收者为行使 LGPL 权利修改 SEP，使用所附的应用代码与修改后的 SEP 重新组合、链接、安装和运行，并为调试这些修改进行逆向工程。项目自有部分的非商用条款不限制这些权利，也不限制接收者依据上游许可单独使用或分发第三方材料。
