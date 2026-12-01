@@ -151,7 +151,7 @@ C# 桌面、采集、滑动叠加、回测、星历缓存和报告在 src/deskto
 按需加 --report 生成图文报告。其他可选参数：--ra、--dec（J2000 度），--scale（角秒/像素），--radius（孔径像素），--gain（电子/ADU）。
 命令行状态写入结果根目录的 run.log，异常详情写入 run-error.txt。
 星库重建：准备 VizieR 导出的 apass-dr9.tsv 和解压后的 MPCORB.DAT，使用从本版源码编译的程序，指定尚未创建的输出目录：
-& ".\OccultOUC.exe" --build-catalog "apass-dr9.tsv" "MPCORB.DAT" "new-data"
-核对 manifest.json、样本报告和参考星后，再替换程序旁的 data 目录。
+PowerShell：$p = Start-Process -FilePath .\OccultOUC.exe -ArgumentList '--build-catalog "apass-dr9.tsv" "MPCORB.DAT" "new-data"' -NoNewWindow -Wait -PassThru
+确认 $p.ExitCode 为 0，并核对 new-data 下的 manifest.json、样本报告和参考星，再启用新目录。
 
 若需从同一份 MPCORB 重建 H/G 星等表，可执行 & ".\OccultOUC.exe" --build-hg "MPCORB.DAT" "new-data"。重建前会核对来源摘要和轨道记录。

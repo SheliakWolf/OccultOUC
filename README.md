@@ -17,7 +17,7 @@ OccultOUC.exe
 
 ## 星表和观测数据
 
-按像素指定目标时可以使用自己的 FITS 序列。要按天区匹配星表或按小行星编号计算位置，请从源码构建本版程序，按以下步骤在程序旁生成 `data` 目录。
+按像素指定目标时可以使用自己的 FITS 序列。星场匹配和按编号计算小行星位置需要程序旁的 `data` 目录。若解压后已有完整的 `data`，即可直接使用。以下步骤适用于自行建库或更新数据；发行包中的 `OccultOUC.exe` 就能建库。
 
 **准备输入。** 下表的文件名和目录名与后面的命令一致。
 
@@ -27,7 +27,21 @@ OccultOUC.exe
 | `MPCORB.DAT` | 小行星轨道、名称和 H/G 参数 | 下载并解压 MPC 的定宽文本文件，保留文件头、分隔线和记录的列间距。[Minor Planet Center 下载](https://www.minorplanetcenter.net/iau/MPCORB/MPCORB.DAT.gz) |
 | `catalog_grappa3e\`（可选） | Gaia 星场匹配 | 解压 Tycho 分发的 Gaia EDR3 十字节分区版，参数指向直接包含 `de_…` 分区的目录。构建器读取从 `de_S054` 至 `de_N089` 各区的 `ra_000` 至 `ra_359` 文件。原始 GRAPPA3E 的 52 字节格式与此输入不兼容。[Gaia 索引说明](notices/Gaia-EDR3.txt) |
 
-**生成索引。** 在含有 `OccultOUC.exe` 和两个 DLL 的目录打开命令提示符，按顺序执行。若输入位于其他目录，请替换为实际路径。基础库和 Gaia 子库各自需要一个尚未创建的输出目录。
+**在 Windows PowerShell 或 PowerShell 7 中建库。** 在含有 `OccultOUC.exe` 和两个 DLL 的目录打开 PowerShell。将两个输入文件放在此目录，或将下面引号内的文件名换成实际路径。每个输出目录在运行对应命令前须尚未创建。更新已有星库时，可将下列命令中的 `data` 换成 `data-new`，核验后再启用。
+
+```powershell
+$p = Start-Process -FilePath .\OccultOUC.exe -ArgumentList '--build-catalog "apass-dr9.tsv" "MPCORB.DAT" "data"' -NoNewWindow -Wait -PassThru
+if ($p.ExitCode -ne 0) { throw "基础星库构建失败，退出码 $($p.ExitCode)" }
+```
+
+如已准备 Gaia 输入，可继续运行：
+
+```powershell
+$p = Start-Process -FilePath .\OccultOUC.exe -ArgumentList '--build-gaia "catalog_grappa3e" "data\gaia"' -NoNewWindow -Wait -PassThru
+if ($p.ExitCode -ne 0) { throw "Gaia 星库构建失败，退出码 $($p.ExitCode)" }
+```
+
+**在命令提示符（cmd.exe）中建库。** 使用下列等效命令，第二条为可选步骤。
 
 ```bat
 start "" /wait OccultOUC.exe --build-catalog "apass-dr9.tsv" "MPCORB.DAT" "data"
@@ -36,7 +50,7 @@ start "" /wait OccultOUC.exe --build-gaia "catalog_grappa3e" "data\gaia"
 
 **检查结果。** 打开 `data/manifest.json`，确认 `apass_tiles`、`stars`、`orbits` 均大于零，并检查 `skipped_orbits`。基础库包含恒星数据和索引（`sky.bin`、`sky-index.npy`）、轨道和星等（`orbits.bin`、`orbit-hg.bin`）、名称表及 MPC 原始声明。可在 PowerShell 运行 `Get-FileHash .\data\orbits.bin -Algorithm SHA256`，与清单 `files_sha256` 中同名条目对照。
 
-APASS 索引的覆盖范围由实际导出的行决定。做全天库时请取消天区筛选、核对服务返回的行数限制，并将清单中的 `stars` 与原表总行数核对。也可先用小天区走通流程。[下载一份天区 TSV 示例](https://vizier.cfa.harvard.edu/viz-bin/asu-tsv?-source=II/336/apass9&-c=0%200&-c.rm=2&-out=RAJ2000,DEJ2000,Vmag&-out.max=100)。APASS DR9 归属 Henden 等及 AAVSO，数据服务为 CDS/VizieR。涉及星表商用或再分发时应单独确认上游授权范围。[数据使用说明](https://cds.unistra.fr/vizier-org/licences_vizier.html)
+APASS 索引的覆盖范围由实际导出的行决定。VizieR 的示例下载只覆盖一个小天区。全天 DR9 也可使用 SkyMapper 托管的同一份外部表 `ext.apass_dr9`，按 `recno` 分段导出 `raj2000`、`dej2000`、`vmag` 并按上述表头合并。构建后核对 `stars` 是否为 61,176,401。[表结构与记录数](https://skymapper.anu.edu.au/table-browser-standalone/) · [TAP 查询与行数限制](https://skymapper.anu.edu.au/how-to-access/)也可先用小天区走通流程。[下载一份天区 TSV 示例](https://vizier.cfa.harvard.edu/viz-bin/asu-tsv?-source=II/336/apass9&-c=0%200&-c.rm=2&-out=RAJ2000,DEJ2000,Vmag&-out.max=100)。APASS DR9 归属 Henden 等及 AAVSO，数据服务为 CDS/VizieR。涉及星表商用或再分发时应单独确认上游授权范围。[数据使用说明](https://cds.unistra.fr/vizier-org/licences_vizier.html)
 
 若构建了 Gaia 子库，另查 `data/gaia/manifest.json` 中的 `stars`、`tiles`、`sky_sha256` 和 `index_sha256`。子库使用 Gaia G 波段，保留赤纬 −55° 及以北、有效 G 星等在 −5 至 16.5 的记录。更新现有星库时，先构建到新目录，核验后再启用。星表和轨道数据的署名与分发条件以各自来源为准。
 
