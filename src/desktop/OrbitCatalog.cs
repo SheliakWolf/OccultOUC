@@ -10,6 +10,7 @@ namespace OccultOUC
 {
     internal sealed class FieldObject
     {
+        internal double[] relativeAu;
         public string name,code;
         public double[][] world,pixel;
         public double age_days;
@@ -89,7 +90,10 @@ namespace OccultOUC
         {
             return Query(data,f,plate,query,times);
         }
-        static List<FieldObject> Query(string data,FieldImage f,PlateSolution plate,string query,double[] times)
+        internal static double[] GeocentricTrack(string data,string id,double mid){
+            return Query(data,new FieldImage{Midpoint=mid},null,id,new[]{mid-30,mid,mid+30},true).Single().relativeAu;
+        }
+        static List<FieldObject> Query(string data,FieldImage f,PlateSolution plate,string query,double[] times,bool retainTrack=false)
         {
             times=times??new[]{f.Midpoint};
             double tt;
@@ -149,7 +153,7 @@ namespace OccultOUC
                     var world=Enumerable.Range(0,times.Length).Select(i=>Ephemeris.World(relative,3*i)).ToArray();
                     var pixels=plate == null ? new double[0][] : world.Select(p=>plate.Pixel(p[0],p[1])).ToArray();
                     if(query.Length!=0 || pixels.Any(xy=>xy[0]>=-5 && xy[1]>=-5 && xy[0]<f.Width+5 && xy[1]<f.Height+5))
-                        result.Add(new FieldObject {name=name,code=Designation(orbit,0),world=world,pixel=pixels,age_days=Math.Round(tt-epoch,1)});
+                        result.Add(new FieldObject {relativeAu=retainTrack?relative:null,name=name,code=Designation(orbit,0),world=world,pixel=pixels,age_days=Math.Round(tt-epoch,1)});
                 }
                 if(index++==last) break;
             }

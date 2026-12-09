@@ -37,6 +37,30 @@ namespace OccultOUC
             }
         }
 
+        public static Form FeedbackPrompt(Form owner, Color? ink, Action review)
+        {
+            var dialog=new ObservingForm { Text="测光完成", Font=owner.Font, ShowInTaskbar=false,
+                MinimizeBox=false, MaximizeBox=false, FormBorderStyle=FormBorderStyle.FixedDialog,
+                StartPosition=FormStartPosition.Manual, AutoSize=true, AutoSizeMode=AutoSizeMode.GrowAndShrink, Padding=new Padding(12) };
+            var layout=new FlowLayoutPanel { Dock=DockStyle.Fill, AutoSize=true, FlowDirection=FlowDirection.TopDown, WrapContents=false };
+            layout.Controls.Add(new Label { Text="测光结果已保存。现在填写掩星观测反馈表吗？",
+                AutoSize=true, Margin=new Padding(3,6,3,12) });
+            var actions=new FlowLayoutPanel { AutoSize=true };
+            var accept=Button("填写反馈表",()=>{ dialog.Close(); review(); });
+            var later=Button("稍后",dialog.Close);
+            actions.Controls.Add(accept); actions.Controls.Add(later);
+            dialog.AcceptButton=accept; dialog.CancelButton=later;
+            layout.Controls.Add(actions); dialog.Controls.Add(layout);
+            NightDisplay.Apply(dialog,ink);
+            dialog.Load+=delegate {
+                var area=Screen.FromControl(owner).WorkingArea;
+                int x=owner.Left+(owner.Width-dialog.Width)/2, y=owner.Top+(owner.Height-dialog.Height)/2;
+                dialog.Location=new Point(Math.Max(area.Left,Math.Min(x,area.Right-dialog.Width)),
+                    Math.Max(area.Top,Math.Min(y,area.Bottom-dialog.Height)));
+            };
+            return dialog;
+        }
+
         public static string Pick(Form owner, Color? ink, string title, string initial, string filter,
             bool folder=false, bool save=false, string defaultName=null)
         {
@@ -90,7 +114,7 @@ namespace OccultOUC
                         if (save && !folder) {
                             if (Path.GetExtension(path)=="" && extensions.Length>0) path+=extensions[0];
                             if (!Directory.Exists(Path.GetDirectoryName(path))) { info.Text="保存目录不存在。"; return; }
-                            if (File.Exists(path) && Message(dialog,ink,"覆盖已有标记文件？",title,true)!=DialogResult.Yes) return;
+                            if (File.Exists(path) && Message(dialog,ink,"覆盖已有文件？",title,true)!=DialogResult.Yes) return;
                         }
                         if (folder && File.Exists(path)) { info.Text="请选择目录。"; return; }
                         chosen=path; dialog.DialogResult=DialogResult.OK;

@@ -175,7 +175,7 @@ namespace OccultOUC
             Png(Path.Combine(dir, "live-view.png"), view.panels);
         }
 
-        public static void AppendCurve(string dir, List<Exposure> rows, double[] flux, IList<CurveEvent> events, int[] refs)
+        public static void AppendCurve(string dir, List<Exposure> rows, double[] flux, IList<CurveEvent> events, int[] refs,ContactSummary analysis=null)
         {
             string content = "<h2>序列测光</h2><p>" + rows.Count + " 帧 · " + FieldImage.Utc(rows[0].Mid) + " — " + FieldImage.Utc(rows.Last().Mid) + " UTC</p>";
             content += "<p>曝光时标来源　" + System.Net.WebUtility.HtmlEncode(string.Join("、", rows.Select(row => row.Clock).Distinct())) + "</p>";
@@ -193,6 +193,7 @@ namespace OccultOUC
                 content += "<img src='lightcurve.png' style='max-width:100%'><p>"+LightSmoother.Description+" 趋势线仅作显示，事件时刻使用原始曝光数据。</p><p><a href='lightcurve.csv'>逐帧光变 CSV</a></p>";
             }
             content += "<p>比较星 " + (refs.Length == 0 ? "—" : string.Join("、", refs.Select(i => "S" + (i + 1).ToString("D3")))) + "；失锁 " + rows.Count(row => !row.Align.Good) + " 帧。</p>";
+            if(analysis!=null)content+=analysis.Report(dir);
             content += CurveAnalysis.Html(events);
             string path = Path.Combine(dir, "report.html");
             string html = File.ReadAllText(path).Replace("单帧测光", "序列测光").Replace("</html>", content + "</html>");

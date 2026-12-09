@@ -29,7 +29,7 @@ namespace OccultOUC
             return true;
         }
 
-        bool GpsUnavailable()
+        internal bool GpsUnavailable()
         {
             string status = Card("GPSSTAT").Trim().ToLowerInvariant();
             return status == "unlocked" || status == "not locked" || status == "no lock" ||

@@ -11,7 +11,7 @@ namespace OccultOUC
     internal sealed class LiveSequence : IDisposable
     {
         const string StackColumns = "window,start_UTC,end_UTC,span_s,summed_exposure_s,frames,aligned,stars,matches,astrometry,image,group,new_frames,new_aligned,rolling_seconds";
-        const string CurveColumns = "window,file,mid_UTC,exposure_s,registration,score,dx_px,dy_px,target_ADU,target_noise_ADU,relative_flux,quality,photometry_basis_window,comparison_ensemble,target_aperture_error_relative,comparison_count,time_source";
+        string CurveColumns {get{return "window,file,mid_UTC,exposure_s,registration,score,dx_px,dy_px,target_ADU,target_noise_ADU,relative_flux,quality,photometry_basis_window,comparison_ensemble,target_aperture_error_relative,comparison_count,time_source,roi_v2,"+RoiEvidence.HotColumns+Exposure.InspectionColumns+(video==null?"":",ser_frame,ser_ticks_utc,ser_little_endian,ser_file_stamp");}}
         readonly SortedSet<string> timeSources = new SortedSet<string>(StringComparer.Ordinal);
         readonly Dictionary<string, object> q, summary = new Dictionary<string, object>();
         readonly string dir, data, stacks, curve, stackCsv;
@@ -25,6 +25,18 @@ namespace OccultOUC
         readonly Stopwatch clock = Stopwatch.StartNew();
         LightHistory history = new LightHistory();
         readonly RecentLight recent;
+        ApertureAdvice advice;
+        readonly Func<bool> requestAdvice;
+        struct RadiusSample
+        {
+            public string Path;
+            public double X,Y,Seconds,Mid;
+            public int Basis;
+        }
+        readonly RadiusSample[] recentSites=new RadiusSample[32];
+        int nextSite, siteCount, reviewIndex;
+        RadiusSample[] reviewSites;
+        readonly DipWindow dips;
         long frames, aligned, measured, differential, excluded;
         int number, basis, solved, good, bad, stableGroup;
         double? stableSeconds;
@@ -33,14 +45,17 @@ namespace OccultOUC
         StackImage lastProduct;
         Dictionary<string, object> lastFacts;
         FieldImage raw;
-        Exposure lastRaw;
+        readonly SerVideo video;
+        Exposure lastRaw, lastMeasurement;
         double[] autoTarget;
         bool guidesUpdated;
         float[] reread;
+        long nextPreview;
         double lastInput;
-        public LiveSequence(Dictionary<string, object> request, string catalog, Action<EngineEvent> send, bool show, RunProgress progress = null)
+        public LiveSequence(Dictionary<string, object> request, string catalog, Action<EngineEvent> send, bool show, RunProgress progress = null, Func<bool> requestAdvice = null)
         {
             q = request;
+            video=q.ContainsKey("ser_video")?(SerVideo)q["ser_video"]:null;
             data = catalog;
             receive = send;
             this.progress = progress ?? new RunProgress(send);
@@ -48,18 +63,23 @@ namespace OccultOUC
             max = (double)q["stack_seconds"];
             update = (double)q["update_seconds"];
             r = (double)q["r"];
+            this.requestAdvice = requestAdvice;
+            advice = new ApertureAdvice(r);
+            dips = new DipWindow(this.progress.Transition);
             gain = (double? )q["gain"];
             limit = Math.Min(max > 0 ? max : double.PositiveInfinity, (double? )q["max_exposure"] ?? double.PositiveInfinity);
             dir = Products.Folder((string)q["dest"], OfflinePixels ? "Pixel" : "Live");
             stacks = Path.Combine(dir, "stacks");
             Directory.CreateDirectory(stacks);
+            Prediction.SaveForRun(q,dir);
             curve = Path.Combine(dir, "lightcurve.csv");
             stackCsv = Path.Combine(dir, "stacks.csv");
             File.WriteAllText(curve, CurveColumns + Environment.NewLine, Products.CsvEncoding);
             File.WriteAllText(stackCsv, StackColumns + Environment.NewLine, Products.CsvEncoding);
-            stack = new RollingStack(q);
+            stack = new RollingStack(q){Video=video};
+            if(video!=null && q["reference_path"]!=null){string path=(string)q["reference_path"];stack.SeedReference(path,FieldImage.Read(path));}
             stack.ProbeForPlate = stack.LimitPlateExposure = q["target_pixel"] == null;
-            pending.Run("CREATE TABLE early(n INTEGER,mid REAL,path TEXT,ex REAL,x REAL,y REAL,status TEXT,score REAL,clock TEXT)");
+            pending.Run("CREATE TABLE early(n INTEGER,mid REAL,path TEXT,ex REAL,x REAL,y REAL,status TEXT,score REAL,clock TEXT,readable INTEGER)");
             pending.Run("CREATE INDEX batches ON early(n,mid)");
             if (show || (q.ContainsKey("save_view") && (bool)q["save_view"]))
                 preview = new PreviewWorker(data, (string)q["q"], send);
@@ -106,11 +126,15 @@ namespace OccultOUC
             bool replay = q.ContainsKey("replay") && (bool)q["replay"];
             string src = (string)q["source"];
             summary["source"] = Path.GetFullPath(src);
+            summary["query"] = q["q"];
+            Dictionary<string,string> feedbackHeader = null;
             summary["mode"] = OfflinePixels ? "offline_pixel" : replay ? "replay" : "watch";
+            if(video!=null){summary["input_format"]="SER";summary["ser"]=video.Metadata();}
             summary["backend"] = "C++";
             summary["stack_seconds"] = max;
             summary["update_seconds"] = update;
             summary["radius_px"] = r;
+            summary["hot_pixels"]=RoiEvidence.Settings(q);
             summary["plate_recovery_limit_exposure_s"] = PlateRecovery.MaxExposure;
             summary["target_pixel"] = q["target_pixel"];
             summary["guide_pixel"] = q["guide_pixel"];
@@ -128,10 +152,13 @@ namespace OccultOUC
                         return;
                     }
 
+                    if (feedbackHeader == null) summary["feedback_header"] = feedbackHeader = FeedbackObservation.Header(f);
+                    else FeedbackObservation.AddGps(feedbackHeader, f);
                     timeSources.Add(row.Clock);
                     lastInput = clock.Elapsed.TotalSeconds;
                     if (stack.NeedFinalProbe(row.Seconds) || (stack.ProbeForPlate && !stack.RecoveringPlate && stack.ExceedsGroupLength(row)))
                         Publish(stack.Flush());
+                    if(video!=null)video.EnsurePixels(row.SerFrame.Index);
                     // An ordinary long exposure may already solve on its own.
                     // The recovery allowance applies when more frames must be added.
                     if (stack.ProbeForPlate && !stack.RecoveringPlate && row.Seconds > PlateRecovery.MaxExposure &&
@@ -139,6 +166,7 @@ namespace OccultOUC
                         stack.LimitPlateExposure = false;
                     var finished = stack.Add(row, f);
                     Publish(finished);
+                    if(video!=null)video.EnsurePixels(row.SerFrame.Index);
                     raw = f;
                     lastRaw = row;
                     if (active != null && row.Align.Good)
@@ -146,14 +174,20 @@ namespace OccultOUC
                         active.Measure(f, row.Align, r, gain, row);
                         row.Basis = basis;
                     }
+                    row.MeasuredTicks=Stopwatch.GetTimestamp();
                     if (active != null)
                         progress.Measure(row.Mid, row.Flux, row.Relative, row.Align.Good ? row.Quality : row.Align.Status, active.TargetReferenceSnr);
                     else if (!row.Align.Good && lastProduct == null)
                         progress.Explain(row.GuideDetections == 0 ? "当前帧未识别到可测星点。" : "当前帧未识别到可用于配准的导星。");
                     else if (lastProduct == null)
                         progress.Explain("正在积累首组曝光，等待检星和目标定位。");
+                    if (active != null) {
+                        if (row.Align.Good) SampleRadius(f,row);
+                        dips.Add(new LightPoint(row),row.Path,true);
+                    }
                     if (recent != null && active != null)
                     {
+                        lastMeasurement=row;
                         recent.Put(new LightPoint(row));
                         SendCurve(false);
                     }
@@ -169,7 +203,7 @@ namespace OccultOUC
                     double refresh = stack.ProbeForPlate ? Math.Min(update, PlateRecovery.ProbeSeconds) : update;
                     if (clock.Elapsed.TotalSeconds - lastInput >= Math.Min(refresh, max > 0 ? max : double.PositiveInfinity))
                         Publish(stack.Flush());
-                }, Log, null, progress);
+                }, Log, null, progress, requestAdvice==null ? null : new Action<float[],bool>(ReviewRadius),video);
                 Publish(stack.Flush());
                 if (stack.RecoveringPlate)
                 {
@@ -211,10 +245,53 @@ namespace OccultOUC
             }
         }
 
+        void SampleRadius(FieldImage f, Exposure row)
+        {
+            double x=active.Sites[0]+row.Align.X, y=active.Sites[1]+row.Align.Y;
+            if (requestAdvice!=null) {
+                recentSites[nextSite]=new RadiusSample {Path=row.Path,Mid=row.Mid,X=x,Y=y,Seconds=row.Seconds,Basis=basis};
+                nextSite=(nextSite+1)%recentSites.Length;
+                siteCount=Math.Min(siteCount+1,recentSites.Length);
+            }
+            if (!advice.Recommended.HasValue) advice.Sample(f,x,y,basis,row.Seconds,gain,progress);
+        }
+
+        void ReviewRadius(float[] spare,bool idle)
+        {
+            if (requestAdvice()) {
+                advice=new ApertureAdvice(r);
+                reviewSites=new RadiusSample[siteCount];
+                for (int j=0;j<siteCount;j++)
+                    reviewSites[j]=recentSites[(nextSite-siteCount+j+recentSites.Length)%recentSites.Length];
+                reviewIndex=0;
+                Log("正在重新评估孔径；沿用本次测光半径。");
+            }
+            if (reviewSites==null) return;
+            // Normal arrivals feed the new calibration directly. During camera idle
+            // use the scanner's spare input buffer for one past exposure per poll.
+            if (idle && spare!=null && !advice.Recommended.HasValue && reviewIndex<reviewSites.Length) {
+                var sample=reviewSites[reviewIndex++];
+                if (sample.Basis==basis && sample.Seconds==lastRaw.Seconds) {
+                    try {
+                        var f=FieldImage.Read(sample.Path,false,spare,false,true);
+                        if (f.Midpoint!=sample.Mid || f.Number("EXPTIME")!=sample.Seconds) return;
+                        advice.Sample(f,sample.X,sample.Y,basis,sample.Seconds,gain,progress);
+                    } catch (Exception ex) {
+                        if (!(ex is IOException || ex is UnauthorizedAccessException || ex is FormatException ||
+                              ex is OverflowException || ex is InvalidDataException)) throw;
+                        Log("孔径复评跳过 "+Path.GetFileName(sample.Path)+"："+ex.Message);
+                    }
+                }
+            }
+            if (advice.Recommended.HasValue || reviewIndex==reviewSites.Length) reviewSites=null;
+        }
+
         void SendCurve(bool force)
         {
             var points = recent == null ? null : recent.TakeUpdate(clock.ElapsedMilliseconds, force);
-            if (points != null) receive(new EngineEvent { kind = "curve", light = points });
+            if (points!=null) receive(new EngineEvent { kind="curve", light=points,
+                readableTicks=lastMeasurement==null ? 0 : lastMeasurement.ReadableTicks,
+                measuredTicks=lastMeasurement==null ? 0 : lastMeasurement.MeasuredTicks });
         }
 
         void FinishReport(string state, string reason)
@@ -231,9 +308,13 @@ namespace OccultOUC
                 summary["comparison_count"] = active.Comparisons.Length;
                 summary["active_basis_window"] = basis;
             }
-            var events=CurveAnalysis.Scan(CurveAnalysis.Read(curve));
+            var events=CurveAnalysis.Final(curve);
+            summary["aperture_recommendation"]=advice.Recommended;
+            summary["aperture_advice"]=advice.Description;
             summary["events"]=events.Select(e=>e.Json()).ToArray();
             summary["event"]=CurveAnalysis.Primary(events);
+            var analysis=ContactSummary.Analyze(dir,data,(string)q["q"],Prediction.ForRun(q),events);
+            summary["contact_summary"]=progress.FinalContacts=analysis;
             summary["smoothing"]=LightSmoother.Description;
             summary["event_analysis"]=CurveAnalysis.Description;
             LiveReport.Save(dir, history, summary, summary.ContainsKey("resolved_query")?(string)summary["resolved_query"]:(string)q["q"], reason,events);
@@ -521,7 +602,7 @@ namespace OccultOUC
         void Offer(StackImage s, SequenceField field)
         {
             var row = s.Rows.Last();
-            FieldImage f = lastRaw != null && lastRaw.Path == row.Path ? raw : null;
+            FieldImage f = lastRaw != null && lastRaw.Path == row.Path ? (video==null?raw:row.Read()) : null;
             bool common = f != null && row.Align.Good && field != null;
             var rp = Empty();
             if (f != null)
@@ -564,13 +645,15 @@ namespace OccultOUC
                             var f = row.Read(reread);
                             reread = f.Pixels;
                             active.Measure(f, a, r, gain, row);
+                            row.MeasuredTicks=Stopwatch.GetTimestamp();
+                            SampleRadius(f,row);
                             row.Basis = basis;
                         }
                         catch (IOException)
                         {
                             row.Flux = row.Noise = row.Relative = double.NaN;
                             row.Common=row.RelativeError=double.NaN;row.Comparisons=0;
-                            row.Quality = "READ_ERROR";
+                            row.Quality = "READ_ERROR";row.CenterX=row.CenterY=double.NaN;row.Radius=0;
                         }
                     }
 
@@ -583,11 +666,17 @@ namespace OccultOUC
                     differential++;
                 if (active != null)
                     progress.Measure(row.Mid, row.Flux, row.Relative, quality, active.TargetReferenceSnr);
+                if (row.MeasuredTicks==0) row.MeasuredTicks=Stopwatch.GetTimestamp();
                 var point = new LightPoint(row);
+                if (active!=null) dips.Add(point,row.Path,false);
                 history.Add(point);
-                if (recent != null && active != null) recent.Put(point);
-                writer.WriteLine(SingleFrame.Csv(n, Path.GetFileName(row.Path), FieldImage.Utc(row.Mid), row.Seconds, a.Status, Cell(a.Score), Cell(a.X), Cell(a.Y), Cell(row.Flux), Cell(row.Noise), Cell(row.Relative), quality, basis == 0 ? "" : basis.ToString(),Cell(row.Common),Cell(row.RelativeError),row.Comparisons,row.Clock));
+                if (recent!=null && active!=null) {
+                    if (lastMeasurement==null || row.Mid>=lastMeasurement.Mid) lastMeasurement=row;
+                    recent.Put(point);
+                }
+                writer.WriteLine(SingleFrame.Csv(n, Path.GetFileName(row.Path), row.SerFrame==null?FieldImage.Utc(row.Mid):row.SerFrame.Utc, row.Seconds, a.Status, Cell(a.Score), Cell(a.X), Cell(a.Y), Cell(row.Flux), Cell(row.Noise), Cell(row.Relative), quality, basis == 0 ? "" : basis.ToString(),Cell(row.Common),Cell(row.RelativeError),row.Comparisons,row.Clock,RoiEvidence.Pack(row.Diagnostics))+","+RoiEvidence.HotCsv(row.Diagnostics,0)+row.InspectionCsv()+(row.SerFrame==null?"":","+SingleFrame.Csv(row.SerFrame.Index,row.SerFrame.Ticks,row.SerFrame.Little,row.SerFrame.SourceStamp)));
             }
+            if (list.Count>0) dips.Commit(list[list.Count-1].Mid);
         }
 
         string StackRow(int n, StackImage s, Dictionary<string, object> f)
@@ -614,10 +703,10 @@ namespace OccultOUC
                     {
                         progress.Stage("正在回测先前曝光（按窗口）", n - 1, number - 1);
                         string stackLine = original.ReadLine();
-                        var saved = pending.Fetch("SELECT path,mid,ex,x,y,status,score,clock FROM early WHERE n=? ORDER BY mid", n);
+                        var saved = pending.Fetch("SELECT path,mid,ex,x,y,status,score,clock,readable FROM early WHERE n=? ORDER BY mid", n);
                         if (saved.Count == 0)
                             continue;
-                        var batch = saved.Select(v => new Exposure((string)v[0], lastProduct == null ? raw : lastProduct.Image) { Mid = (double)v[1], Seconds = (double)v[2], Clock = (string)v[7], Align = new Alignment { X = v[3] == null ? double.NaN : (double)v[3], Y = v[4] == null ? double.NaN : (double)v[4], Status = (string)v[5], Score = (double)v[6] } }).ToList();
+                        var batch = saved.Select(v => new Exposure((string)v[0], lastProduct == null ? raw : lastProduct.Image) { Video=video,SerFrame=video==null?null:video.Frame(video.Index((string)v[0])), Mid = (double)v[1], Seconds = (double)v[2], Clock = (string)v[7], ReadableTicks=(long)v[8], Align = new Alignment { X = v[3] == null ? double.NaN : (double)v[3], Y = v[4] == null ? double.NaN : (double)v[4], Status = (string)v[5], Score = (double)v[6] } }).ToList();
                         var facts = new JavaScriptSerializer
                         {
                             MaxJsonLength = int.MaxValue
@@ -646,7 +735,8 @@ namespace OccultOUC
                 }
             }
 
-            Products.Replace(curve + ".tmp", curve);
+            CurveFrameTable.Replace(curve + ".tmp", curve);
+            receive(new EngineEvent{kind="curve_file",text=dir});
             Products.Replace(stackCsv + ".tmp", stackCsv);
             aligned = earlyAligned;
             pending.Run("DELETE FROM early");
@@ -694,6 +784,8 @@ namespace OccultOUC
             // Record the acquisition stack before excluding a guide that turned
             // out to be the occultation target and retracking its shorter batch.
             bool confirmed=ConfirmPlate(s,field);
+            if (field!=null && field.Plate!=null && field.Target>=0 && !summary.ContainsKey("target_j2000_deg"))
+                summary["target_j2000_deg"]=field.Plate.World(field.XY[2*field.Target],field.XY[2*field.Target+1]);
             if(field!=null && field.Plate!=null && field.EffectiveQuery!=null)
                 summary["resolved_query"]=field.EffectiveQuery;
             if(field!=null && !string.IsNullOrEmpty(field.ObjectNote)) {
@@ -715,8 +807,6 @@ namespace OccultOUC
                     autoTarget = c;
                     summary["target_identified_window"] = number;
                     summary["trajectory_target_px"] = c;
-                    if (field.Plate != null)
-                        summary["target_j2000_deg"] = field.Plate.World(c[0], c[1]);
                 }
 
                 overlap = stack.SetTarget(c, s);
@@ -745,6 +835,17 @@ namespace OccultOUC
                 Observe(s, field);
             if (field != null && field.Target >= 0 && (active == null || (differential == 0 && field.Comparisons.Length > 0 && field.Baselines[0] > 0)))
             {
+                if(field.Bad.Length>0) {
+                    var samples=field.Baselines.Select(_=>new List<double>()).ToArray();
+                    foreach(var original in s.Rows.Where(v=>v.Align.Good).Take(32)) {
+                        var image=original.Read(reread); reread=image.Pixels;
+                        var trial=new Exposure(original.Path,image);
+                        field.Measure(image,original.Align,r,gain,trial);
+                        for(int j=0;j<samples.Length;j++) samples[j].Add(trial.Diagnostics[j*RoiEvidence.Stride+2]);
+                    }
+                    for(int j=0;j<samples.Length;j++)
+                        field.Baselines[j]=field.Baselines[j]>0 ? Stats.Median(samples[j]) : double.NaN;
+                }
                 active = field;
                 basis = number;
             }
@@ -755,7 +856,7 @@ namespace OccultOUC
             else if (active == null && q["target_pixel"] == null)
             {
                 foreach (var e in s.Rows)
-                    pending.Run("INSERT INTO early VALUES(?,?,?,?,?,?,?,?,?)", number, e.Mid, e.Path, e.Seconds, e.Align.X, e.Align.Y, e.Align.Status, e.Align.Score,e.Clock);
+                    pending.Run("INSERT INTO early VALUES(?,?,?,?,?,?,?,?,?,?)", number, e.Mid, e.Path, e.Seconds, e.Align.X, e.Align.Y, e.Align.Status, e.Align.Score,e.Clock,e.ReadableTicks);
             }
 
             var facts = Facts(s, field);
@@ -791,8 +892,10 @@ namespace OccultOUC
             summary["stack_span_seconds"] = Math.Round(s.End - s.Start, 6);
             summary["stack_exposure_seconds"] = Math.Round(s.Exposure, 6);
             State("running");
-            if (preview != null)
+            if (preview != null && (!progress.Behind || number==1 || clock.ElapsedMilliseconds>=nextPreview)) {
                 Offer(s, field);
+                nextPreview=clock.ElapsedMilliseconds+500;
+            }
             Log("更新 " + number + "：已配准 " + s.Accepted + "/" + s.Count + " 帧，匹配 " + facts["matches"] + " 颗星。");
         }
     }

@@ -155,8 +155,9 @@ namespace OccultOUC
 
     internal static class ExposureScan
     {
-        public static void Run(string source, bool replay, double? idle, CancellationToken stop, Action<Exposure, FieldImage> accept, Action tick, Action<string> log, Func<string, FieldImage, bool> include = null, RunProgress progress = null)
+        public static void Run(string source, bool replay, double? idle, CancellationToken stop, Action<Exposure, FieldImage> accept, Action tick, Action<string> log, Func<string, FieldImage, bool> include = null, RunProgress progress = null, Action<float[],bool> review = null, SerVideo video=null)
         {
+            if(video!=null){video.Scan(stop,accept,progress);return;}
             if (!Directory.Exists(source))
                 throw new DirectoryNotFoundException("实时扫描需要目录：" + source);
             const double poll = .25, grace = 1.5;
@@ -200,7 +201,7 @@ namespace OccultOUC
             using (watcher)
             using (var db = new TempIndex())
             {
-                db.Run("CREATE TABLE input(path TEXT PRIMARY KEY,size INTEGER,stamp INTEGER,first REAL,changed REAL,mid REAL,ready INTEGER,done INTEGER,error TEXT,notified INTEGER) WITHOUT ROWID");
+                db.Run("CREATE TABLE input(path TEXT PRIMARY KEY,size INTEGER,stamp INTEGER,first REAL,changed REAL,mid REAL,ready INTEGER,done INTEGER,error TEXT,notified INTEGER,readable INTEGER) WITHOUT ROWID");
                 db.Run("CREATE INDEX pending ON input(done,ready,mid,path)");
                 float[] pixels = null, previousPixels = null;
                 bool finishing = false;
@@ -210,7 +211,7 @@ namespace OccultOUC
                 {
                     if (stop.IsCancellationRequested && !finishing)
                         return;
-                    var prior = db.Fetch("SELECT done,size,stamp,ready,first,changed FROM input WHERE path=?", path);
+                    var prior = db.Fetch("SELECT done,size,stamp,ready,first,changed,readable FROM input WHERE path=?", path);
                     if (prior.Count > 0 && (long)prior[0][0] != 0)
                         return;
                     long size = -1, stamp = -1;
@@ -249,10 +250,12 @@ namespace OccultOUC
                     bool changed = prior.Count == 0 || (long)prior[0][1] != size || (long)prior[0][2] != stamp;
                     if (changed)
                         activity = now;
+                    long? readable=ready ? (long?)(!changed && prior.Count>0 && prior[0][6]!=null ?
+                        (long)prior[0][6] : Stopwatch.GetTimestamp()) : null;
                     if (prior.Count == 0)
-                        db.Run("INSERT INTO input VALUES(?,?,?,?,?,?,?,0,?,0)", path, size, stamp, now, now, mid, ready ? 1 : 0, err);
+                        db.Run("INSERT INTO input VALUES(?,?,?,?,?,?,?,0,?,0,?)", path, size, stamp, now, now, mid, ready ? 1 : 0, err,readable);
                     else
-                        db.Run("UPDATE input SET size=?,stamp=?,changed=?,mid=?,ready=?,error=?,notified=CASE WHEN ?=1 THEN 0 ELSE notified END WHERE path=?", size, stamp, changed ? now : (double)prior[0][5], mid, ready ? 1 : 0, err, changed ? 1 : 0, path);
+                        db.Run("UPDATE input SET size=?,stamp=?,changed=?,mid=?,ready=?,error=?,readable=?,notified=CASE WHEN ?=1 THEN 0 ELSE notified END WHERE path=?", size, stamp, changed ? now : (double)prior[0][5], mid, ready ? 1 : 0, err,readable, changed ? 1 : 0, path);
                 };
                 while (!replay || !stop.IsCancellationRequested)
                 {
@@ -312,9 +315,29 @@ namespace OccultOUC
 
                     bool emitted = false, barrier = false;
                     long total = progress != null && replay ? (long)db.Fetch("SELECT count(*) FROM input WHERE ready=1")[0][0] : 0;
+                    long waiting = 0, incomplete = 0;
+                    long oldest = Stopwatch.GetTimestamp();
+                    if (progress != null) {
+                        var snapshot = db.Fetch("SELECT count(*),min(readable) FROM input WHERE done=0 AND ready=1")[0];
+                        waiting=(long)snapshot[0];
+                        if (snapshot[1]!=null) oldest=(long)snapshot[1];
+                        incomplete=(long)db.Fetch("SELECT count(*) FROM input WHERE done=0 AND ready=0")[0][0];
+                        progress.Intake(waiting,incomplete,(Stopwatch.GetTimestamp()-oldest)/(double)Stopwatch.Frequency);
+                    }
+                    long nextAgeSample=0;
+                    Action updateIntake=delegate {
+                        if (progress==null) return;
+                        long tickNow=Stopwatch.GetTimestamp();
+                        if (waiting>0 && tickNow>=nextAgeSample) {
+                            var stamp=db.Fetch("SELECT min(readable) FROM input WHERE done=0 AND ready=1")[0][0];
+                            if (stamp!=null) oldest=(long)stamp;
+                            nextAgeSample=tickNow+Stopwatch.Frequency/5;
+                        }
+                        progress.Intake(waiting,incomplete,(tickNow-oldest)/(double)Stopwatch.Frequency);
+                    };
                     while (!barrier && (finishing || !stop.IsCancellationRequested))
                     {
-                        var batch = db.Fetch("SELECT path,mid,size,stamp,first FROM input WHERE ready=1 AND done=0 AND changed<=? AND mid<=? ORDER BY mid,path LIMIT 128", cutoff, blocked);
+                        var batch = db.Fetch("SELECT path,mid,size,stamp,first,readable FROM input WHERE ready=1 AND done=0 AND changed<=? AND mid<=? ORDER BY mid,path LIMIT 128", cutoff, blocked);
                         if (batch.Count == 0)
                             break;
                         foreach (var v in batch)
@@ -348,7 +371,9 @@ namespace OccultOUC
                                 {
                                     if (!FileError(ex))
                                         throw;
-                                    db.Run("UPDATE input SET ready=0,error=? WHERE path=?", ex.Message, name);
+                                    db.Run("UPDATE input SET ready=0,readable=NULL,error=? WHERE path=?", ex.Message, name);
+                                    waiting--; incomplete++;
+                                    updateIntake();
                                     if (!finalPass && now - (double)v[4] < grace)
                                     {
                                         barrier = true;
@@ -361,7 +386,11 @@ namespace OccultOUC
                                 pixels = previousPixels;
                                 previousPixels = f.Pixels;
                                 if (progress != null) progress.Stage("正在处理曝光", handled, total);
-                                accept(new Exposure(name, f), f);
+                                var row=new Exposure(name,f) { ReadableTicks=(long)v[5] };
+                                accept(row,f);
+#if ARRIVAL_BENCHMARK
+                                ArrivalBenchmark.Measured(mid);
+#endif
                                 received = true;
                                 last = mid;
                                 emitted = true;
@@ -370,6 +399,8 @@ namespace OccultOUC
 
                             db.Run("UPDATE input SET done=1 WHERE path=?", name);
                             handled++;
+                            waiting--;
+                            updateIntake();
                             if (progress != null) progress.Stage("正在处理曝光", handled, total);
                         }
                     }
@@ -395,9 +426,11 @@ namespace OccultOUC
                             }
                         }
                         while (remaining.Count == 128);
+                        if (progress!=null) progress.EndIntake();
                         return;
                     }
 
+                    if (review!=null) review(pixels, !emitted && waiting==0);
                     if (!emitted)
                         tick();
                     stop.WaitHandle.WaitOne(TimeSpan.FromSeconds(idle.HasValue ? Math.Max(.005, Math.Min(poll, activity + idle.Value - timer.Elapsed.TotalSeconds)) : poll));

@@ -236,12 +236,13 @@ namespace OccultOUC
         }
 
         public static string Run(Dictionary<string, object> q, string data, Action<string> log,
-            System.Threading.CancellationToken stop, bool recoverSingle = false, RunProgress progress = null, Action<LightPoint[]> chart = null)
+            System.Threading.CancellationToken stop, bool recoverSingle = false, RunProgress progress = null, Action<LightPoint[]> chart = null, Action<string> curveFolder=null)
         {
             progress = progress ?? new RunProgress(null);
             progress.Stage("正在读取序列文件头");
             string source = (string)q["source"], external = (string)q["reference_path"];
             double r = (double)q["r"];
+            var advice = new ApertureAdvice(r);
             double? gain = (double? )q["gain"], limit = (double? )q["max_exposure"];
             var paths = File.Exists(source) ? new[]
             {
@@ -317,6 +318,7 @@ namespace OccultOUC
 
             : Enumerable.Range(0, 5).Select(i => rows[0].Mid + (rows.Last().Mid - rows[0].Mid) * i / 4).ToArray();
             var science = FieldImage.Read(rows[0].Path, true);
+            var feedbackHeader = FeedbackObservation.Header(science);
             progress.Stage("正在用星历识别目标");
             field.Width = reference.Width; field.Height = reference.Height;
             field.Identify(science, data, (string)q["q"], recovered == null ? (double[])q["target_pixel"] : recovered.TargetPixel, epochs, false);
@@ -343,10 +345,15 @@ namespace OccultOUC
             string photometryFrame = referenceValues == null ? rows[0].Path : external;
             var recent = chart == null || target < 0 ? null : new RecentLight();
             var displayClock = System.Diagnostics.Stopwatch.StartNew();
+            Prediction.SaveForRun(q,dir);
+            string curveFile=Path.Combine(dir,"lightcurve.csv");
+            using(var provisional=recent==null?null:new StreamWriter(curveFile,false,Products.CsvEncoding))
             using (var ap = new StreamWriter(Path.Combine(dir, "apertures.csv"), false, Products.CsvEncoding))
             using (var fr = new StreamWriter(Path.Combine(dir, "frames.csv"), false, Products.CsvEncoding))
             {
-                ap.WriteLine("file,mid_UTC,star,x_px,y_px,net_ADU,noise_ADU,SNR,quality");
+                if(provisional!=null){provisional.WriteLine("file,mid_UTC,exposure_s,target_ADU,aperture_noise_ADU,quality"+Exposure.InspectionColumns);
+                    provisional.Flush();if(curveFolder!=null)curveFolder(dir);}
+                ap.WriteLine("file,mid_UTC,star,x_px,y_px,net_ADU,noise_ADU,SNR,quality,"+RoiEvidence.HotColumns+",roi_v2");
                 fr.WriteLine("file,mid_UTC,time_source,gps_sequence,exposure_s,dx_px,dy_px,tracking_OK,registration,registration_score");
                 for (int j = 0; j < rows.Count; j++)
                 {
@@ -355,6 +362,7 @@ namespace OccultOUC
                     var f = row.Read(buffer);
                     buffer = f.Pixels;
                     Geometry(reference, f, false);
+                    FeedbackObservation.AddGps(feedbackHeader, f);
                     if (j > 0 && dt[j - 1] > 1.5 * cadence)
                         tracker.Reset();
                     bool onGrid = recovered == null ? j == 0 && external == null :
@@ -366,7 +374,9 @@ namespace OccultOUC
                     }
 
                     : tracker.Track(f);
-                    var values = a.Good ? new Apertures(f, xy, r, gain, a.X, a.Y) : null;
+                    var values = a.Good ? new Apertures(f, xy, r, gain, a.X, a.Y,false,RoiEvidence.Map(q)) : null;
+                    if (target>=0 && a.Good && !advice.Recommended.HasValue)
+                        advice.Sample(f,xy[2*target]+a.X,xy[2*target+1]+a.Y,0,row.Seconds,gain,progress);
                     if (referenceValues == null && values != null)
                     {
                         referenceValues = values;
@@ -389,9 +399,11 @@ namespace OccultOUC
                             err[j][i] = ok ? values.Error[i] : double.NaN;
                         }
 
-                        if (i == target)
-                            row.Quality = flag;
-                        ap.WriteLine(SingleFrame.Csv(file, utc, i + 1, SingleFrame.Value(xy[i * 2] + a.X, 2), SingleFrame.Value(xy[i * 2 + 1] + a.Y, 2), a.Good ? SingleFrame.Value(values.Flux[i], 2) : "", a.Good ? SingleFrame.Value(values.Error[i], 2) : "", a.Good ? SingleFrame.Value(values.Snr[i], 2) : "", flag));
+                        if (i == target) {
+                            row.Quality=flag;
+                            if(a.Good){row.CenterX=xy[i*2]+a.X;row.CenterY=xy[i*2+1]+a.Y;row.Radius=r;}
+                        }
+                        ap.WriteLine(SingleFrame.Csv(file, utc, i + 1, SingleFrame.Value(xy[i * 2] + a.X, 2), SingleFrame.Value(xy[i * 2 + 1] + a.Y, 2), a.Good ? SingleFrame.Value(values.Flux[i], 2) : "", a.Good ? SingleFrame.Value(values.Error[i], 2) : "", a.Good ? SingleFrame.Value(values.Snr[i], 2) : "", flag)+","+RoiEvidence.HotCsv(values==null?null:values.Diagnostics,i)+","+(values==null?"":RoiEvidence.PackStar(values.Diagnostics,i)));
                     }
 
                     fr.WriteLine(SingleFrame.Csv(file, utc, row.Clock, row.Sequence, f.Card("EXPTIME"), SingleFrame.Value(a.X, 3), SingleFrame.Value(a.Y, 3), a.Good, a.Status, SingleFrame.Value(a.Score, 2)));
@@ -399,9 +411,10 @@ namespace OccultOUC
                         row.Flux = flux[j][target]; row.Noise = err[j][target];
                         progress.Measure(row.Mid, row.Flux, double.NaN, row.Quality, double.NaN, true);
                         if (recent != null) {
+                            provisional.WriteLine(SingleFrame.Csv(file,utc,row.Seconds,Products.Number(row.Flux),Products.Number(row.Noise),row.Quality)+row.InspectionCsv());
                             recent.Put(new LightPoint(row));
                             var points = recent.TakeUpdate(displayClock.ElapsedMilliseconds);
-                            if (points != null) chart(points);
+                            if (points != null){provisional.Flush();chart(points);}
                         }
                     }
                     if (j % 150 == 149)
@@ -446,17 +459,30 @@ namespace OccultOUC
                     rows[j].Comparisons=refs.Count(i=>Stats.Finite(flux[j][i]));
                 }
                 if (chart != null) chart(rows.Skip(Math.Max(0, rows.Count-2048)).Select(row=>new LightPoint(row)).ToArray());
-                events=CurveAnalysis.Scan(rows.Select(row=>new LightPoint(row)));
-                ev=CurveAnalysis.Primary(events);
-                using (var sw = new StreamWriter(Path.Combine(dir, "lightcurve.csv"), false, Products.CsvEncoding))
+                using(var table=new StreamReader(Path.Combine(dir,"apertures.csv")))
+                using (var sw = new StreamWriter(curveFile+".tmp", false, Products.CsvEncoding))
                 {
-                    sw.WriteLine("file,mid_UTC,JD_UTC,elapsed_s,target_ADU,aperture_noise_ADU,comparison_ensemble,relative_flux,target_aperture_error_relative,dx_px,dy_px,quality,registration,exposure_s,comparison_count");
+                    table.ReadLine();
+                    var slots=Enumerable.Repeat(-1,n).ToArray();
+                    int[] selected=new[]{target}.Concat(refs).ToArray();
+                    for(int i=0;i<selected.Length;i++)slots[selected[i]]=i;
+                    sw.WriteLine("file,mid_UTC,JD_UTC,elapsed_s,target_ADU,aperture_noise_ADU,comparison_ensemble,relative_flux,target_aperture_error_relative,dx_px,dy_px,quality,registration,exposure_s,comparison_count,roi_v2,"+RoiEvidence.HotColumns+Exposure.InspectionColumns);
                     for (int j = 0; j < rows.Count; j++)
                     {
                         var row = rows[j];
-                        sw.WriteLine(SingleFrame.Csv(Path.GetFileName(row.Path), FieldImage.Utc(row.Mid), (row.Mid / 86400 + 2440587.5).ToString("F10", FieldImage.Inv), SingleFrame.Value(row.Mid - rows[0].Mid, 6), SingleFrame.Value(flux[j][target], 6), SingleFrame.Value(err[j][target], 6), SingleFrame.Value(ens[j], 6), SingleFrame.Value(relative[j], 6), SingleFrame.Value(unc[j], 6), SingleFrame.Value(row.Align.X, 3), SingleFrame.Value(row.Align.Y, 3), row.Quality == "OK" && !Stats.Finite(relative[j]) ? "NO_COMPARISON" : row.Quality, row.Align.Status,row.Seconds,row.Comparisons));
+                        var diag=Enumerable.Repeat(double.NaN,selected.Length*RoiEvidence.Stride).ToArray();
+                        for(int i=0;i<n;i++) {
+                            string line=table.ReadLine();
+                            if(slots[i]<0)continue;
+                            var d=RoiEvidence.Unpack(line.Substring(line.LastIndexOf(',')+1));
+                            if(d!=null)Array.Copy(d,0,diag,slots[i]*RoiEvidence.Stride,RoiEvidence.Stride);
+                        }
+                        sw.WriteLine(SingleFrame.Csv(Path.GetFileName(row.Path), FieldImage.Utc(row.Mid), (row.Mid / 86400 + 2440587.5).ToString("F10", FieldImage.Inv), SingleFrame.Value(row.Mid - rows[0].Mid, 6), SingleFrame.Value(flux[j][target], 6), SingleFrame.Value(err[j][target], 6), SingleFrame.Value(ens[j], 6), SingleFrame.Value(relative[j], 6), SingleFrame.Value(unc[j], 6), SingleFrame.Value(row.Align.X, 3), SingleFrame.Value(row.Align.Y, 3), row.Quality == "OK" && !Stats.Finite(relative[j]) ? "NO_COMPARISON" : row.Quality, row.Align.Status,row.Seconds,row.Comparisons,RoiEvidence.Pack(diag))+","+RoiEvidence.HotCsv(diag,0)+row.InspectionCsv());
                     }
                 }
+                CurveFrameTable.Replace(curveFile+".tmp",curveFile);
+                events=CurveAnalysis.Final(curveFile);
+                ev=CurveAnalysis.Primary(events);
             }
             if (rows.Count == 1) progress.Explain("数据量不足，只有一帧科学曝光，至少需要两个时刻才能形成光变。");
             progress.Stage("正在保存测光结果和报告");
@@ -467,8 +493,10 @@ namespace OccultOUC
                 SingleFrame.WriteWcs(Path.Combine(dir, "first-frame.wcs"), field.Plate, rows[0].Align.X, rows[0].Align.Y);
             var s = field.Plate;
             var sky = s.World(s.Cx, s.Cy);
+            var analysis=progress.FinalContacts=ContactSummary.Analyze(dir,data,(string)q["q"],Prediction.ForRun(q),events);
             var info = new
             {
+                contact_summary=analysis,
                 source = source,
                 frames = rows.Count,
                 start = FieldImage.Utc(rows[0].Mid),
@@ -478,7 +506,7 @@ namespace OccultOUC
                 plate_recovery_exposure_s = recovered == null ? 0 : recovered.Stack.Exposure,
                 plate_recovery_limit_exposure_s = PlateRecovery.MaxExposure,
                 reference_grid_file = recovered == null ? refPath : recovered.GridPath,
-                photometry_backend = "C++",
+                photometry_backend = "C++",hot_pixels=RoiEvidence.Settings(q),
                 reference_file = refPath,
                 reference_external = external != null,
                 photometry_frame = photometryFrame,
@@ -505,9 +533,12 @@ namespace OccultOUC
                 matches = s.Match.Count(i => i >= 0),
                 stars = n,
                 target = target < 0 ? (int? )null : target + 1,
+                target_j2000_deg = target < 0 ? null : s.World(field.XY[2 * target], field.XY[2 * target + 1]),
                 objects = field.Objects,
                 query = field.EffectiveQuery ?? q["q"],
                 fits_object = science.Card("OBJECT"), object_note = field.ObjectNote,
+                radius_px = r, aperture_recommendation = advice.Recommended, aperture_advice = advice.Description,
+                feedback_header = feedbackHeader,
                 trajectory_utc = epochs.Select(FieldImage.Utc).ToArray(),
                 comparisons = refs.Select(i => i + 1).ToArray(),
                 @event = ev,
@@ -528,10 +559,10 @@ namespace OccultOUC
                 panel.meta.mid_utc = info.start;
                 panel.asteroids = field.Objects.Select(o => new Measurement { name = o.name, code = o.code, x_px = o.pixel[o.pixel.Length / 2][0], y_px = o.pixel[o.pixel.Length / 2][1], ra_deg = o.world[o.world.Length / 2][0], dec_deg = o.world[o.world.Length / 2][1] }).ToArray();
                 SingleReport.Save(dir, reference, panel, sky, s.Rms, info.matches, (field.ObjectNote+" "+field.Note+" "+s.ScaleNote).Trim(), gain, field.Objects);
-                Views.AppendCurve(dir, rows, relative, events, refs);
+                Views.AppendCurve(dir, rows, relative, events, refs,analysis);
             }
 
-            Directory.Move(dir, final);
+            CurveFrameTable.Publish(()=>Directory.Move(dir,final));
             return final;
         }
     }

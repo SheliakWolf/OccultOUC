@@ -12,6 +12,11 @@ namespace OccultOUC
         public double Start, End, Depth, Score, Scatter, CloudDrop, RawDrop=double.NaN;
         public double[] IngressBracket, EgressBracket;
         public int Count;
+        public string Id,CloudLabel,Model="box";
+        public Dictionary<string,object> Evidence=new Dictionary<string,object>();
+        public double CloudScore=double.NaN,Coverage,Fap=double.NaN;
+        public double[][] StepCI;
+        public double[] D95,R95,Steps,StepDepths;
         public bool OpenStart, OpenEnd, CloudOnly;
         public string Status, Method="threshold", Note;
         public string Label { get { return Status=="candidate"?"掩星候选":Status=="cloud"?"比较星同步减光":Status=="single"?"单帧异常":"待复核减光"; } }
@@ -19,7 +24,7 @@ namespace OccultOUC
             (OpenEnd?"待恢复/未覆盖":FieldImage.Utc(End).Substring(11))+" · 深度 "+(100*Depth).ToString("0.0",FieldImage.Inv)+"%（UTC）"; }
         public Dictionary<string,object> Json()
         {
-            return new Dictionary<string,object> {{"start",Start},{"end",End},{"duration",OpenStart||OpenEnd?(double?)null:End-Start},
+            return new Dictionary<string,object> {{"event_id",Id},{"revision",2},{"cloud_score",Products.Number(CloudScore)},{"cloud_label",CloudLabel},{"coverage",Coverage},{"cloud_evidence",Evidence},{"ste_fap",Products.Number(Fap)},{"ingress_ci95",D95},{"egress_ci95",R95},{"model",Model},{"contacts_utc",Steps==null?null:Steps.Select(FieldImage.Utc).ToArray()},{"step_depths",StepDepths},{"step_ci95",StepCI},{"start",Start},{"end",End},{"duration",OpenStart||OpenEnd?(double?)null:End-Start},
                 {"ingress_utc",OpenStart?null:FieldImage.Utc(Start)},{"egress_utc",OpenEnd?null:FieldImage.Utc(End)},
                 {"depth",Depth},{"score",Score},{"scatter",Scatter},{"n",Count},{"method",Method},{"status",Status},
                 {"note",Note},{"comparison_drop",Products.Number(CloudDrop)},{"target_aperture_drop",Products.Number(RawDrop)},{"comparison_only",CloudOnly},
@@ -199,6 +204,16 @@ namespace OccultOUC
 
         // The final live report reads scalar CSV data in overlapping bounded
         // blocks. It never retains the FITS sequence or an ever-growing curve.
+        public static List<CurveEvent> Final(string path) {
+            var events=Scan(Read(path,false));
+            if(events.Count!=0)EventEvidence.Measure(Read(path),events);
+            return events;
+        }
+        public static List<CurveEvent> Final(IEnumerable<LightPoint> source) {
+            var events=Scan(source);
+            if(events.Count!=0)EventEvidence.Measure(source,events);
+            return events;
+        }
         public static List<CurveEvent> Scan(IEnumerable<LightPoint> source)
         {
             var all=new List<CurveEvent>();var block=new List<LightPoint>(Block);
@@ -243,9 +258,9 @@ namespace OccultOUC
                 (!common && Stats.Finite(e.CloudDrop)?"<br>同期比较星变化 "+(-e.CloudDrop).ToString("+0.0%;-0.0%;0.0%",FieldImage.Inv):"")+"</td></tr>");
                 s.Append("</table></div>");if(common)s.Append("</details>");
             }
-            return s.Append("<p>JSON 保存边界曝光范围；输出的小数位不代表授时或拟合精度。单帧噪声、闪烁和云层仍需结合原始图像复核。</p>").ToString();
+            return s.Append("<p>JSON 分别保存实际曝光夹定范围与可辨识接触的 95% 统计区间。短事件检验搜索同组连续曝光中所有 1–5 帧窗口，1999 次模拟的全局 p≤0.01 标记统计显著。单帧噪声、闪烁和云层仍需结合原始图像复核。</p>").ToString();
         }
-        static string[] Split(string line)
+        internal static string[] Split(string line)
         {
             var cells=new List<string>();var s=new StringBuilder();bool quote=false;
             for(int i=0;i<line.Length;i++) {
@@ -254,17 +269,20 @@ namespace OccultOUC
             }
             cells.Add(s.ToString());return cells.ToArray();
         }
-        public static IEnumerable<LightPoint> Read(string path)
+        public static IEnumerable<LightPoint> Read(string path,bool diagnostics=true)
         {
             using(var reader=new StreamReader(path)) {
                 var names=Split(reader.ReadLine());
+                int ser=Array.IndexOf(names,"ser_ticks_utc");
                 Func<string[],string,double> get=(cells,key)=>{int index=Array.IndexOf(names,key);double v;
                     return index>=0&&index<cells.Length&&double.TryParse(cells[index],System.Globalization.NumberStyles.Float,FieldImage.Inv,out v)?v:double.NaN;};
                 string line;
                 while((line=reader.ReadLine())!=null) {
                     var cells=Split(line);int utc=Array.IndexOf(names,"mid_UTC");
                     double basis=get(cells,"photometry_basis_window"),refs=get(cells,"comparison_count");
-                    yield return new LightPoint {Mid=FieldImage.Unix(cells[utc]),Seconds=get(cells,"exposure_s"),
+                    int roi=Array.IndexOf(names,"roi_v2");
+                    long ticks;double mid=ser>=0 && ser<cells.Length && long.TryParse(cells[ser],out ticks)?SerFrame.Unix(ticks):FieldImage.Unix(cells[utc]);
+                    yield return new LightPoint {Diagnostics=diagnostics&&roi>=0&&roi<cells.Length?RoiEvidence.Unpack(cells[roi]):null,Mid=mid,Seconds=get(cells,"exposure_s"),
                         Raw=get(cells,"target_ADU"),Noise=names.Contains("target_noise_ADU")?get(cells,"target_noise_ADU"):get(cells,"aperture_noise_ADU"),
                         Relative=get(cells,"relative_flux"),Common=get(cells,"comparison_ensemble"),RelativeError=get(cells,"target_aperture_error_relative"),
                         Basis=Stats.Finite(basis)?(int)basis:0,Comparisons=Stats.Finite(refs)?(int)refs:0};

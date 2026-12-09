@@ -25,6 +25,8 @@ namespace OccultOUC
             else { control.ResetBackColor(); control.ResetForeColor(); }
             var combo = control as NightComboBox;
             if (combo != null) combo.Night = ink.HasValue;
+            var tabs = control as NightTabs;
+            if (tabs != null) tabs.SetNight(ink.HasValue);
             var slider = control as BrightnessSlider;
             if (slider != null) slider.Ink = ink;
             var number = control as NightNumber;
@@ -121,6 +123,29 @@ namespace OccultOUC
             if (top) m.Result=(IntPtr)(left?13:right?14:12);
             else if (bottom) m.Result=(IntPtr)(left?16:right?17:15);
             else if (left || right) m.Result=(IntPtr)(left?10:11);
+        }
+    }
+
+    internal sealed class NightTabs : TabControl
+    {
+        bool night;
+        public void SetNight(bool value)
+        {
+            if (night==value) return;
+            night=value; SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, value);
+            Invalidate();
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (!night) { base.OnPaint(e); return; }
+            e.Graphics.Clear(Color.Black);
+            using (var pen=new Pen(ForeColor)) for (int i=0;i<TabCount;i++) {
+                var r=GetTabRect(i);
+                TextRenderer.DrawText(e.Graphics,TabPages[i].Text,Font,r,ForeColor,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                if (i==SelectedIndex) e.Graphics.DrawLine(pen,r.Left+2,r.Bottom-1,r.Right-2,r.Bottom-1);
+                if (Focused && i==SelectedIndex) NightDisplay.Focus(e.Graphics,r,ForeColor);
+            }
         }
     }
 

@@ -415,12 +415,13 @@ namespace OccultOUC
             if (tracker != null) { anchor = grid; GridPath = path; }
         }
 
+        public SerVideo Video;
         void Record(Exposure row)
         {
             if (history == null)
                 return;
-            var fi = new FileInfo(row.Path);
-            history.Run("INSERT INTO past VALUES(?,?,?,?,?,?,?,?,?,?)", row.Mid, row.Start, row.Path, row.Seconds, row.Align.X, row.Align.Y, row.Align.Status, row.Align.Score, fi.Length, fi.LastWriteTimeUtc.Ticks);
+            var fi = Video==null?new FileInfo(row.Path):null;
+            history.Run("INSERT INTO past VALUES(?,?,?,?,?,?,?,?,?,?)", row.Mid, row.Start, row.Path, row.Seconds, row.Align.X, row.Align.Y, row.Align.Status, row.Align.Score, fi==null?Video.Length:fi.Length, fi==null?Video.Stamp:fi.LastWriteTimeUtc.Ticks);
         }
 
         void Trim()
@@ -443,17 +444,17 @@ namespace OccultOUC
                         Score = (double)v[6],
                         Status = (string)v[5]
                     };
-                    var fi = new FileInfo(path);
+                    var fi = Video==null?new FileInfo(path):null;
                     FieldImage f = grid;
                     if (a.Good)
                     {
-                        if (!fi.Exists || fi.Length != (long)v[7] || fi.LastWriteTimeUtc.Ticks != (long)v[8])
+                        if (fi!=null && (!fi.Exists || fi.Length != (long)v[7] || fi.LastWriteTimeUtc.Ticks != (long)v[8]))
                             throw new IOException("无法移除已改变的旧曝光：" + path);
-                        f = FieldImage.Read(path, false, scratch);
+                        f = Video==null?FieldImage.Read(path, false, scratch):Video.Read(Video.Index(path));
                         scratch = f.Pixels;
                         GeometryAndTime(f, (double)v[0], (double)v[2]);
-                        fi.Refresh();
-                        if (fi.Length != (long)v[7] || fi.LastWriteTimeUtc.Ticks != (long)v[8])
+                        if(fi!=null)fi.Refresh();
+                        if (fi!=null && (fi.Length != (long)v[7] || fi.LastWriteTimeUtc.Ticks != (long)v[8]))
                             throw new IOException("读取旧曝光时文件改变：" + path);
                     }
 

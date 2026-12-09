@@ -119,15 +119,21 @@ namespace OccultOUC
     {
         public string kind, text;
         public string diagnosis;
-        public long completed, total;
+        public double recommendedRadius;
+        public long completed, total, readableTicks, measuredTicks;
         public int number;
         public SkyPanel[] panels;
         internal LightPoint[] light;
+        internal ContactSummary contacts;
     }
 
     internal sealed class EngineSession
     {
         readonly System.Threading.CancellationTokenSource stop = new System.Threading.CancellationTokenSource();
+        int reassess;
+        public void RequestAperture() { System.Threading.Interlocked.Exchange(ref reassess,1); }
+        bool TakeApertureRequest() { return System.Threading.Interlocked.Exchange(ref reassess,0)!=0; }
+
         public void Stop()
         {
             stop.Cancel();
@@ -143,9 +149,20 @@ namespace OccultOUC
             Entry.Validate(request);
             Action<string> log = line => receive(new EngineEvent { kind = "log", text = line });
             Action<LightPoint[]> chart = show ? new Action<LightPoint[]>(points => receive(new EngineEvent { kind="curve", light=points })) : null;
+            Action<string> curveFolder=folder=>receive(new EngineEvent{kind="curve_file",text=folder});
             string output;
             if(request.ContainsKey("mutual") && request["mutual"]!=null)
                 output=MutualSequence.Run(request,receive,stop.Token,show,progress);
+            else if(SerVideo.IsSer((string)request["source"]))
+            {
+                using(var video=new SerVideo((string)request["source"],request)) {
+                    var options=new Dictionary<string,object>(request);
+                    options["ser_video"]=video;
+                    options["offline_pixel"]=!(bool)request["live"];
+                    options["live"]=options["replay"]=options["make_report"]=true;
+                    using(var sequence=new LiveSequence(options,data,receive,show,progress)) output=sequence.Run(stop.Token);
+                }
+            }
             else if(!(bool)request["live"] && request["target_pixel"]!=null && request["reference_path"]==null && Directory.Exists((string)request["source"]))
             {
                 // Explicit pixel targets can be measured without an astrometric solution.
@@ -160,25 +177,26 @@ namespace OccultOUC
             }
             else if ((bool)request["live"])
             {
-                using (var live = new LiveSequence(request, data, receive, show, progress))
+                using (var live = new LiveSequence(request, data, receive, show, progress, show && !(request.ContainsKey("replay") && (bool)request["replay"]) ? new Func<bool>(TakeApertureRequest) : null))
                     output = live.Run(stop.Token);
             }
             else
             {
                 string file = SingleFrame.Input(request);
                 if (file == null)
-                    output = OfflineSequence.Run(request, data, log, stop.Token, false, progress, chart);
+                    output = OfflineSequence.Run(request, data, log, stop.Token, false, progress, chart,curveFolder);
                 else
                 {
                     try { output = SingleFrame.Run(file, request, data, log, progress, chart); }
                     catch (PlateEvidenceException)
                     {
-                        output = OfflineSequence.Run(request, data, log, stop.Token, true, progress, chart);
+                        output = OfflineSequence.Run(request, data, log, stop.Token, true, progress, chart,curveFolder);
                     }
                 }
             }
 
-            receive(new EngineEvent { kind = "done", text = output });
+            if(Prediction.ForRun(request)!=null&&!File.Exists(Path.Combine(output,"prediction.json")))Prediction.SaveForRun(request,output);
+            receive(new EngineEvent { kind = "done", text = output, contacts=progress.FinalContacts });
         }
     }
 }

@@ -43,6 +43,8 @@ namespace OccultOUC
             [Out] double[] position, [Out] double[] velocity);
         [DllImport(Photo)] internal static extern int field_candidates(byte[] records, int n, double tt, double[] observer,
             double ra, double dec, double radius, [Out] int[] indices);
+        [DllImport(Photo)] internal static extern int read_fits_roi(Microsoft.Win32.SafeHandles.SafeFileHandle file,long offset,int bits,int w,int h,
+            int x,int y,float scale,float zero,[Out] float[] pixels);
         [DllImport(Photo)] internal static extern int read_fits_pixels(Microsoft.Win32.SafeHandles.SafeFileHandle file,
             long offset, int bitpix, UIntPtr count, float scale, float zero, [Out] float[] pixels);
         [DllImport(Photo)] internal static extern int measure_apertures(float[] pixels, int w, int h, double[] xy, UIntPtr n,
@@ -54,6 +56,7 @@ namespace OccultOUC
         public readonly Dictionary<string,string> Cards = new Dictionary<string,string>();
         public int Width, Height;
         public bool Complete;
+        public SerFrame SerFrame;
         public float[] Pixels;
         public double Midpoint;
         public string Clock, FileName;
@@ -134,7 +137,28 @@ namespace OccultOUC
             foreach(var kv in Cards) f.Cards[kv.Key]=kv.Value;
             return f;
         }
-        public static FieldImage Read(string path,bool headerOnly=false,float[] buffer=null,bool allowIncomplete=false)
+        internal static void ReadRoi(LightPoint p,float[] pixels) {
+            if(pixels.Length!=2500||!p.HasCenter)throw new InvalidDataException("该帧没有可靠测光中心");
+            if (p.SerFrame != null) { SerVideo.Roi(p,pixels); return; }
+            using(var file=new FileStream(p.File,FileMode.Open,FileAccess.Read,FileShare.Read))
+            using(var reader=new BinaryReader(file)){
+                var f=new FieldImage();f.ReadHeader(reader);f.ReadTime();
+                double exposure=f.Number("EXPTIME");
+                if(!Stats.Finite(f.Midpoint)||!Stats.Finite(p.Mid)||!(exposure>0)||Math.Abs(f.Midpoint-p.Mid)>1.1e-6||Math.Abs(exposure-p.Seconds)>1e-7)
+                    throw new InvalidDataException("原图曝光时刻或时长已改变");
+                if(f.Number("NAXIS")!=2)throw new InvalidDataException("需要二维单色 FITS");
+                int w=checked((int)f.Number("NAXIS1")),h=checked((int)f.Number("NAXIS2"));
+                if(p.X<0||p.X>=w||p.Y<0||p.Y>=h)throw new InvalidDataException("测光中心位于原图外");
+                long offset=file.Position;
+                double bits=f.Number("BITPIX");if(!new[]{8.0,16,32,64,-32,-64}.Contains(bits)||
+                    w!=f.Number("NAXIS1")||h!=f.Number("NAXIS2"))throw new InvalidDataException("FITS 格式或尺寸无效");
+                float scale=f.Cards.ContainsKey("BSCALE")?(float)f.Number("BSCALE"):1;
+                float zero=f.Cards.ContainsKey("BZERO")?(float)f.Number("BZERO"):0;
+                int code=Kernels.read_fits_roi(file.SafeFileHandle,offset,(int)bits,w,h,p.Left,p.Top,scale,zero,pixels);
+                if(code<0)throw new InvalidDataException("原图像素不完整或 FITS 格式不受支持");
+            }
+        }
+        public static FieldImage Read(string path,bool headerOnly=false,float[] buffer=null,bool allowIncomplete=false,bool requireBuffer=false)
         {
             var f=new FieldImage {FileName=Path.GetFileName(path)};
             using (var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
@@ -151,10 +175,13 @@ namespace OccultOUC
                 if(f.Width<=0 || f.Height<=0 || (!f.Complete && !allowIncomplete))
                     throw new InvalidDataException("FITS 像素数据不完整");
                 if(headerOnly) return f;
+                if (requireBuffer && (buffer==null || buffer.Length!=n))
+                    throw new InvalidDataException("原帧尺寸与复用缓冲不一致");
                 f.Pixels=buffer!=null && buffer.Length==n ? buffer : new float[n];
                 int status=Kernels.read_fits_pixels(file.SafeFileHandle,offset,bits,(UIntPtr)(uint)n,
                     (float)f.Number("BSCALE",1),(float)f.Number("BZERO",0),f.Pixels);
                 if(status<0) throw new IOException("无法读取 FITS 像素");
+                if(status==1 && requireBuffer) throw new InvalidDataException("孔径复评帧含非有限像素");
                 if(status==1) {
                     var sorted=f.Pixels.Where(v=>!float.IsNaN(v)).OrderBy(v=>v).ToArray();
                     float median=sorted.Length==0 ? float.NaN : (float)(((double)sorted[(sorted.Length-1)/2]+sorted[sorted.Length/2])/2);

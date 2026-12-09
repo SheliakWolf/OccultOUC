@@ -95,6 +95,7 @@ namespace OccultOUC
                     false
                 }
             };
+            bool idleGiven=false;
             var paths = new List<string>();
             bool positional = false;
             for (int i = 0; i < args.Length; i++)
@@ -146,6 +147,9 @@ namespace OccultOUC
                             Number(next())
                         };
                         break;
+                    case "--hot-pixels": q["hot_pixels"]=next(); break;
+                    case "--ser-start-utc": case "--ser-endian": q[option.Substring(2).Replace('-', '_')]=next();break;
+                    case "--ser-fps": case "--ser-exposure":
                     case "--ra":
                     case "--dec":
                     case "--radius":
@@ -174,6 +178,7 @@ namespace OccultOUC
                     case "--stack-seconds":
                     case "--update-seconds":
                     case "--idle-stop":
+                        if(option=="--idle-stop")idleGiven=true;
                         q[option.Substring(2).Replace('-', '_')] = Number(next());
                         break;
                     case "--guide-pixel":
@@ -191,6 +196,8 @@ namespace OccultOUC
                     return null;
             }
 
+            if(!idleGiven && (bool)q["live"] && !(bool)q["replay"] && !paths.Any(SerVideo.IsSer))q["idle_stop"]=10.0;
+            if((double?)q["idle_stop"]==0)q["idle_stop"]=null;
             if (paths.Count != 2)
                 return null;
             q["source"] = Path.GetFullPath(paths[0]);
@@ -246,7 +253,7 @@ namespace OccultOUC
 
                 if (args.Length == 1 && (args[0] == "-h" || args[0] == "--help"))
                 {
-                    Console.WriteLine("OccultOUC.exe SOURCE DEST [--live | --replay] [--mutual-config JSON] [--reference FITS] [--object ID] [--target-pixel X Y] [--guide-pixel X Y] [--radius PX] [--gain E/ADU] [--ra DEG --dec DEG] [--scale ARCSEC/PX] [--max-exposure SEC] [--stack-seconds SEC] [--update-seconds SEC] [--idle-stop SEC] [--report] [--save-view]");
+                    Console.WriteLine("OccultOUC.exe SOURCE DEST [--live | --replay] [--mutual-config JSON] [--reference FITS] [--object ID] [--target-pixel X Y] [--guide-pixel X Y] [--radius PX] [--ser-fps FPS] [--ser-exposure SEC] [--ser-start-utc UTC] [--ser-endian standard|little|big] [--hot-pixels DARK_MAP_CSV] [--gain E/ADU] [--ra DEG --dec DEG] [--scale ARCSEC/PX] [--max-exposure SEC] [--stack-seconds SEC] [--update-seconds SEC] [--idle-stop SEC] [--report] [--save-view]");
                     return 0;
                 }
 
@@ -276,7 +283,7 @@ namespace OccultOUC
                         log.AutoFlush = true;
                         engine.Run(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "OccultOUC.exe"), q, msg =>
                         {
-                            if (msg.kind == "log" || msg.kind == "done")
+                            if (msg.kind == "log" || msg.kind == "done" || msg.kind == "aperture" || msg.kind == "live_event")
                                 log.WriteLine(msg.text);
                         }, false);
                     }

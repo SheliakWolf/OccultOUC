@@ -377,15 +377,18 @@ namespace OccultOUC
             using (var stop = new CancellationTokenSource())
             {
                 var started = new ManualResetEventSlim();
+                var states = new List<string>();
+                var queueProgress = new RunProgress(msg => states.Add(msg.diagnosis));
                 var monitor = Task.Run(() => ExposureScan.Run(dir, false, null, stop.Token, (r, f) =>
                 {
+                    Assert(r.ReadableTicks>0 && r.ReadableTicks<=Stopwatch.GetTimestamp(),"readiness timestamp precedes dispatch");
                     lock (seen)
                         seen.Add(Path.GetFileName(r.Path));
                 }, () => started.Set(), s =>
                 {
                     lock (log)
                         log.Add(s);
-                }));
+                },null,queueProgress));
                 Assert(started.Wait(4000), "watcher startup");
                 Thread.Sleep(400);
                 using (var writer = new FileStream(old, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
@@ -416,6 +419,8 @@ namespace OccultOUC
                 File.WriteAllBytes(Path.Combine(dir,"incomplete.fits"),raw.Take(2950).ToArray());
                 stop.Cancel();
                 Assert(monitor.Wait(3000), "scanner cancels");
+                Assert(states.Any(s=>s.Contains("相机写入") && s.Contains("完整待处理")),
+                    "watcher reports an incomplete older file alongside a complete queued file");
                 Assert(seen.SequenceEqual(new[] { "z.fits", "a.fits", "final.fits" }), "stop drains the last complete exposure and skips partial writes");
             }
 
@@ -975,9 +980,32 @@ namespace OccultOUC
             Assert((int)result["solved_windows"]==0 && Equals(result["latest_astrometry"],"PIXEL_ONLY") && !result.ContainsKey("target_j2000_deg"),"manual target does not fabricate a celestial solution");
             var curve=File.ReadAllLines(Path.Combine(output,"lightcurve.csv")).Skip(1).Select(l=>l.Split(',')).ToArray();
             Assert(curve.Length==36,"offline pixel CSV has one row per exposure");
+            Assert(result["aperture_recommendation"]!=null && Convert.ToDouble(result["radius_px"])==4,
+                "recommendation persisted without changing the configured science radius");
+            double recommended=Convert.ToDouble(result["aperture_recommendation"]);
+            string applied=Run(input,Dir("applied-aperture"),"--target-pixel 30 32 --radius "+recommended.ToString("R",FieldImage.Inv));
+            var reapplied=Result(applied);
+            Assert(Convert.ToDouble(reapplied["radius_px"])==recommended && (int)reapplied["frames"]==36,
+                "applied radius starts a complete fresh measurement");
             double bright=Stats.Median(curve.Take(9).Select(a=>double.Parse(a[8],FieldImage.Inv)));
             double dark=Stats.Median(curve.Skip(10).Take(5).Select(a=>double.Parse(a[8],FieldImage.Inv)));
             Assert(bright>1000 && dark<.2*bright,"offline manual aperture retains target extinction");
+            var q=Args(input,Dir("reassess-live"));
+            q["replay"]=false;
+            q["idle_stop"]=12.0;
+            var session=new EngineSession();
+            int notices=0;
+            string reviewed=null;
+            session.Run(Path.Combine(root,"OccultOUC.exe"),q,msg=>{
+                if(msg.kind=="aperture") {
+                    notices++;
+                    if(notices==1) session.RequestAperture();
+                    else session.Stop();
+                }
+                if(msg.kind=="done") reviewed=msg.text;
+            },true);
+            Assert(notices==2 && reviewed!=null && Convert.ToDouble(Result(reviewed)["radius_px"])==4,
+                "idle camera rereads bounded samples for explicit reassessment with science radius frozen");
             string report=File.ReadAllText(Path.Combine(output,"report.html"));
             Assert(report.Contains("离线像素测光报告") && report.Contains("未获得可靠的星表解"),"offline pixel report clearly labels uncalibrated positioning");
         }

@@ -7,6 +7,7 @@ namespace OccultOUC
     // One producer per analysis. The UI consumes only the newest complete snapshot.
     internal sealed class RunProgress
     {
+        internal ContactSummary FinalContacts;
         readonly Action<EngineEvent> send;
         readonly Stopwatch clock = Stopwatch.StartNew();
         long next, completed, total;
@@ -18,6 +19,41 @@ namespace OccultOUC
         {
             send = receive;
             Curve = "等待读取完整曝光。";
+        }
+
+        string intake, liveState;
+        long queued, incomplete;
+        public bool Behind { get { return queued > 8; } }
+
+        public void Intake(long ready, long writing, double oldestSeconds)
+        {
+            bool changed = (queued == 0) != (ready == 0) || (incomplete == 0) != (writing == 0);
+            queued=ready; incomplete=writing;
+            if (!changed && clock.ElapsedMilliseconds < next) return;
+            intake = (ready > 0 ? "完整待处理 " + ready + " 帧，最早已等 " +
+                oldestSeconds.ToString("0.0",FieldImage.Inv) + " s" : "") +
+                (writing > 0 ? " 相机写入中或文件未就绪（" + writing + "）" : "");
+            if (ready == 0 && writing == 0) intake="等待相机下一帧";
+            Emit(changed);
+        }
+
+        public void EndIntake()
+        {
+            intake=null;
+            queued=incomplete=0;
+            Emit(true);
+        }
+
+        public void Transition(string state, string key, bool revision)
+        {
+            liveState=(revision ? "回测修订 · " : "") + state + (key == null ? "" : " · " + System.IO.Path.GetFileName(key));
+            if (send != null) send(new EngineEvent { kind="live_event", text=liveState });
+            Emit(true);
+        }
+
+        public void Recommend(double radius, string description)
+        {
+            if (send != null) send(new EngineEvent {kind="aperture", text=description, recommendedRadius=radius});
         }
 
         public void Stage(string name, long count = 0, long maximum = 0)
@@ -39,13 +75,13 @@ namespace OccultOUC
         {
             if (send == null || (!force && clock.ElapsedMilliseconds < next)) return;
             next = clock.ElapsedMilliseconds + 200;
-            send(new EngineEvent { kind = "progress", text = stage, completed = completed, total = total, diagnosis = Curve });
+            send(new EngineEvent { kind = "progress", text = stage, completed = completed, total = total, diagnosis = string.Join(" · ", new[]{intake,Curve,liveState}.Where(s=>!string.IsNullOrEmpty(s))) });
         }
 
         public void Measure(double mid, double raw, double relative, string quality, double referenceSnr = double.NaN, bool differentialPending = false)
         {
             if (!Stats.Finite(raw)) {
-                Explain("本帧缺少目标通量：" + Failure(quality));
+                Explain("本帧缺少目标通量（" + quality + "） · " + Failure(quality));
                 return;
             }
             if (double.IsNaN(firstValid)) firstValid = mid;

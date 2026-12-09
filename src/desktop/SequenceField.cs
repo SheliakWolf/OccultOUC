@@ -10,6 +10,7 @@ namespace OccultOUC
     {
         public double[] Flux, Error, Snr;
         public byte[] Flags;
+        public double[] Diagnostics;
         public static readonly string[] Labels =
         {
             "OK",
@@ -21,7 +22,7 @@ namespace OccultOUC
             "NO_TARGET_BASELINE",
             "ONE_COMPARISON"
         };
-        public Apertures(FieldImage f, double[] xy, double r, double? gain, double dx = 0, double dy = 0, bool ignoreSaturation = false)
+        public Apertures(FieldImage f, double[] xy, double r, double? gain, double dx = 0, double dy = 0, bool ignoreSaturation = false, long[] bad=null)
         {
             int n = xy.Length / 2;
             Flux = new double[n];
@@ -30,6 +31,7 @@ namespace OccultOUC
             Snr = new double[n];
             if (n == 0)
                 return;
+            var sites=xy;
             if (dx != 0 || dy != 0)
             {
                 xy = (double[])xy.Clone();
@@ -40,7 +42,11 @@ namespace OccultOUC
                 }
             }
 
-            Stats.Check(Kernels.measure_apertures(f.Pixels, f.Width, f.Height, xy, (UIntPtr)(uint)n, r, gain ?? 0, ignoreSaturation ? double.PositiveInfinity : f.Saturation(), f.Cards.ContainsKey("GPS_SEQ") ? 1 : 0, Flux, Error, Flags));
+            if(bad!=null) {
+                Diagnostics=new double[n*RoiEvidence.Stride];
+                Stats.Check(Kernels.measure_apertures_v2(f.Pixels,f.Width,f.Height,xy,(UIntPtr)(uint)n,r,gain??0,
+                    f.Saturation(),f.Cards.ContainsKey("GPS_SEQ")?1:0,Flux,Error,Flags,bad,bad.Length,sites,n,dx,dy,Diagnostics));
+            } else Stats.Check(Kernels.measure_apertures(f.Pixels, f.Width, f.Height, xy, (UIntPtr)(uint)n, r, gain ?? 0, ignoreSaturation ? double.PositiveInfinity : f.Saturation(), f.Cards.ContainsKey("GPS_SEQ") ? 1 : 0, Flux, Error, Flags));
             for (int i = 0; i < n; i++)
                 Snr[i] = Error[i] > 0 ? Flux[i] / Error[i] : double.NaN;
         }
@@ -49,6 +55,7 @@ namespace OccultOUC
     internal sealed class SequenceField
     {
         public double[] XY, Sites, Baselines;
+        public long[] Bad=RoiEvidence.Empty;
         public PlateSolution Plate;
         public int Target = -1, Detected, Width, Height;
         public int[] Comparisons = new int[0];
@@ -364,6 +371,7 @@ namespace OccultOUC
             {
                 target
             }.Concat(field.Comparisons).ToArray();
+            field.Bad=RoiEvidence.Map(q);
             field.Sites = Stats.Sites(xy, ids);
             field.Baselines = ids.Select(i => valid[i] && (i != target || a.Snr[i] >= MinimumTargetSnr) ? a.Flux[i] : double.NaN).ToArray();
             return field;
@@ -375,7 +383,9 @@ namespace OccultOUC
                 throw new IOException("原始曝光尺寸与测光网格不一致");
             var v = new double[3];
             var common = new double[3];
-            int status = Kernels.measure_target_frame_ex(f.Pixels, f.Width, f.Height, Sites, Baselines, Baselines.Length, a.X, a.Y, radius, gain ?? 0, f.Saturation(), f.Cards.ContainsKey("GPS_SEQ") ? 1 : 0, v, common);
+            row.CenterX=Sites[0]+a.X;row.CenterY=Sites[1]+a.Y;row.Radius=radius;
+            row.Diagnostics=new double[Baselines.Length*RoiEvidence.Stride];
+            int status = Kernels.measure_target_frame_v2(f.Pixels, f.Width, f.Height, Sites, Baselines, Baselines.Length, a.X, a.Y, radius, gain ?? 0, f.Saturation(), f.Cards.ContainsKey("GPS_SEQ") ? 1 : 0, v, common,Bad,Bad.Length,XY,XY.Length/2,row.Diagnostics);
             Stats.Check(status);
             row.Flux = v[0];
             row.Noise = v[1];
@@ -387,13 +397,20 @@ namespace OccultOUC
 
     internal sealed class Exposure
     {
+        public SerVideo Video;
+        public SerFrame SerFrame;
         public string Path, Clock, Sequence, Quality;
+        public double CenterX=double.NaN,CenterY=double.NaN,Radius;
+        public const string InspectionColumns=",target_x_px,target_y_px,radius_px";
+        public string InspectionCsv(){return ","+SingleFrame.Csv(Products.Number(CenterX),Products.Number(CenterY),Radius>0?(double?)Radius:null);}
         public double Mid, Seconds, Flux = double.NaN, Noise = double.NaN, Relative = double.NaN;
         public double Common = double.NaN, RelativeError = double.NaN;
         public int Comparisons;
         public Alignment Align;
         public int Basis;
         public int GuideDetections = -1;
+        public double[] Diagnostics;
+        public long ReadableTicks, MeasuredTicks;
         public double Start
         {
             get
@@ -413,6 +430,7 @@ namespace OccultOUC
         public Exposure(string path, FieldImage f)
         {
             Path = path;
+            SerFrame=f.SerFrame;
             Mid = f.Midpoint;
             Seconds = f.Number("EXPTIME");
             Clock = f.Clock;
@@ -421,7 +439,7 @@ namespace OccultOUC
 
         public FieldImage Read(float[] buffer = null)
         {
-            var f = FieldImage.Read(Path, false, buffer);
+            var f = Video==null ? FieldImage.Read(Path, false, buffer) : Video.Read(Video.Index(Path));
             if (Math.Abs(f.Midpoint - Mid) > 1e-6 || f.Number("EXPTIME") != Seconds && !(double.IsNaN(Seconds) && double.IsNaN(f.Number("EXPTIME"))))
                 throw new InvalidDataException("原始曝光已改变：" + Path);
             return f;

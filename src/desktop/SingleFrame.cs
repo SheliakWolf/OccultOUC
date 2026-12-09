@@ -99,15 +99,13 @@ namespace OccultOUC
             } else if(candidates.Count==1) { target=candidates[0];method="trajectory"; }
             int n=xy.Length/2;
             progress.Stage("正在测量星点孔径通量");
-            var flux=new double[n];var noise=new double[n];var flags=new byte[n];
-            int status=Kernels.measure_apertures(f.Pixels,f.Width,f.Height,xy,(UIntPtr)(uint)n,radius,gain??0,f.Saturation(),
-                f.Cards.ContainsKey("GPS_SEQ")?1:0,flux,noise,flags);
-            if(status!=0) throw new InvalidDataException("原生孔径测光失败");
-            var snr=flux.Select((v,i)=>noise[i]>0?v/noise[i]:double.NaN).ToArray();
+            var measured=new Apertures(f,xy,radius,gain,0,0,false,RoiEvidence.Map(q));
+            var flux=measured.Flux;var noise=measured.Error;var flags=measured.Flags;var snr=measured.Snr;
             if (target >= 0) {
                 bool valid = flags[target] == 0;
                 if (!valid) progress.Explain("本帧缺少目标通量：" + RunProgress.Failure(Flags[flags[target]]));
                 if (chart != null) chart(new[] { new LightPoint {
+                    File=path,Quality=Flags[flags[target]],X=xy[target*2],Y=xy[target*2+1],Radius=radius,
                     Mid = f.Midpoint, Seconds = ex, Raw = valid ? flux[target] : double.NaN,
                     Noise = valid ? noise[target] : double.NaN, Relative = double.NaN
                 }});
@@ -130,25 +128,29 @@ namespace OccultOUC
             using(var stars=new StreamWriter(Path.Combine(temp,"stars.csv"),false,new UTF8Encoding(true)))
             using(var apertures=new StreamWriter(Path.Combine(temp,"apertures.csv"),false,new UTF8Encoding(true))) {
                 stars.WriteLine("id,x,y,ra,dec,apass_V,estimated_V,SNR,flag,match,gaia_G");
-                apertures.WriteLine("file,mid_UTC,star,x_px,y_px,net_ADU,noise_ADU,SNR,quality");
+                apertures.WriteLine("file,mid_UTC,star,x_px,y_px,net_ADU,noise_ADU,SNR,quality,"+RoiEvidence.HotColumns);
                 for(int i=0;i<n;++i) {
                     double x=xy[2*i],y=xy[2*i+1];double[] sky=s.World(x,y);
                     double estimated=flux[i]>0 && flags[i]==0 && snr[i]>=3?zero-2.5*Math.Log10(flux[i]):double.NaN;
                     stars.WriteLine(Csv(i+1,Value(x,2),Value(y,2),Value(sky[0],7),Value(sky[1],7),Value(s.Mag[i],2),
                         Value(estimated,2),flags[i]==0?Value(snr[i],2):"",Flags[flags[i]],s.Match[i]>=0,Value(s.GaiaG==null?double.NaN:s.GaiaG[i],3)));
-                    apertures.WriteLine(Csv(name,utc,i+1,Value(x,2),Value(y,2),Value(flux[i],2),Value(noise[i],2),Value(snr[i],2),Flags[flags[i]]));
+                    apertures.WriteLine(Csv(name,utc,i+1,Value(x,2),Value(y,2),Value(flux[i],2),Value(noise[i],2),Value(snr[i],2),Flags[flags[i]])+","+RoiEvidence.HotCsv(measured.Diagnostics,i));
                     panel.stars[i]=new Measurement {id="S"+(i+1).ToString("D3"),kind=i==target?"target":"star",x_px=x,y_px=y,quality=Flags[flags[i]],
                         flux_adu=flux[i],noise_adu=noise[i],snr=flags[i]==0 && !double.IsNaN(snr[i])?(double?)snr[i]:null,ra_deg=sky[0],dec_deg=sky[1],
                         estimated_v=double.IsNaN(estimated)?(double?)null:estimated,apass_v=double.IsNaN(s.Mag[i])?(double?)null:s.Mag[i],gaia_g=s.GaiaG==null?null:Products.Number(s.GaiaG[i])};
                 }
             }
+            if(target>=0)File.WriteAllLines(Path.Combine(temp,"lightcurve.csv"),new[]{
+                "file,mid_UTC,exposure_s,target_ADU,target_noise_ADU,quality"+Exposure.InspectionColumns,
+                Csv(name,utc,ex,flags[target]==0?Products.Number(flux[target]):null,flags[target]==0?Products.Number(noise[target]):null,
+                    Flags[flags[target]],xy[target*2],xy[target*2+1],radius)},Products.CsvEncoding);
             File.WriteAllLines(Path.Combine(temp,"frames.csv"),new[]{
                 "file,mid_UTC,time_source,gps_sequence,exposure_s,dx_px,dy_px,tracking_OK,registration,registration_score",
                 Csv(name,utc,f.Clock,f.Card("GPS_SEQ"),f.Card("EXPTIME"),0,0,true,"REFERENCE_GRID","")},new UTF8Encoding(true));
             WriteWcs(Path.Combine(temp,"first-frame.wcs"),s);
             object zeroPoint=double.IsNaN(zero)?(object)"":Math.Round(zero,3);
             var field=s.World(s.Cx,s.Cy);
-            var info=new {source=q["source"],frames=1,curve_status=progress.Curve,start=utc,end=utc,nstack=1,photometry_backend="C++",reference_file=path,
+            var info=new {source=q["source"],frames=1,curve_status=progress.Curve,start=utc,end=utc,nstack=1,photometry_backend="C++",hot_pixels=RoiEvidence.Settings(q),reference_file=path,
                 reference_external=false,photometry_frame=path,max_exposure_s=limit,excluded_long_exposures=0,excluded_unknown_exposures=0,
                 target_method=method,target_pixel=point,shape=new[]{f.Height,f.Width},field=field,rms=s.Rms,scale=s.Scale,matches=matches,stars=n,
                 target=target<0?(int?)null:target+1,objects=fieldObjects,query=query,trajectory_utc=new[]{utc},comparisons=new int[0],@event=(object)null,

@@ -59,6 +59,8 @@ namespace OccultOUC
                 if (raw > 0) AddPlot(dir, html, series, false, diff > 0 ? "target-flux.png" : "lightcurve.png",events);
                 html.Append("<p>横轴取每张原始曝光的中点。图上同一时间格内显示最低至最高有效通量，缺测处留空。逐帧数值和质量标记见 CSV。</p>");
                 html.Append("<p>"+LightSmoother.Description+" 趋势线仅作显示，事件时刻由原始测量拟合。</p>");
+                object summaryValue;
+                if(summary.TryGetValue("contact_summary",out summaryValue)&&summaryValue is ContactSummary)html.Append(((ContactSummary)summaryValue).Report(dir));
                 html.Append(CurveAnalysis.Html(events));
             }
             if (summary.ContainsKey("curve_status")) html.Append("<p>" + Esc(summary["curve_status"]) + "</p>");

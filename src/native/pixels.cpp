@@ -7,6 +7,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <intrin.h>
+#include <limits>
 
 // Input is a tile from at most 32 aligned reference exposures, in frame-major order.
 extern "C" __declspec(dllexport) int reference_median(const float* tiles,int frames,int pixels,float* out) {
@@ -55,9 +56,9 @@ template<class T> static T big_endian(const unsigned char* p) {
     return value;
 }
 
-template<class T> static int decode(HANDLE file, size_t count, float scale, float zero, float* image) {
+template<class T, size_t BufferBytes=64*1024> static int decode(HANDLE file, size_t count, float scale, float zero, float* image) {
     // Preserve the reference implementation's two separate float32 rounding steps.
-    alignas(16) unsigned char buffer[64*1024];
+    alignas(16) unsigned char buffer[BufferBytes];
     bool nonfinite = false;
     while (count) {
         const size_t batch = std::min(count,sizeof(buffer)/sizeof(T));
@@ -94,6 +95,37 @@ extern "C" __declspec(dllexport) int read_fits_pixels(HANDLE file, int64_t offse
         case -32: return decode<float>(file,count,scale,zero,image);
         case -64: return decode<double>(file,count,scale,zero,image);
         default: return -3;
+    }
+}
+
+template<class T> static int crop(HANDLE file,int64_t offset,int width,int height,int x,int y,
+    float scale,float zero,float* out) {
+    LARGE_INTEGER size;
+    if(!GetFileSizeEx(file,&size) || size.QuadPart<offset ||
+       int64_t(width)*height>(size.QuadPart-offset)/int(sizeof(T)))return -2;
+    std::fill_n(out,2500,std::numeric_limits<float>::quiet_NaN());
+    int64_t left=std::max<int64_t>(0,x),right=std::min<int64_t>(width,int64_t(x)+50);
+    if(left>=right)return 0;
+    for(int row=0;row<50;row++) {
+        int64_t yy=int64_t(y)+row;
+        if(yy<0||yy>=height)continue;
+        LARGE_INTEGER pos;pos.QuadPart=offset+(yy*width+left)*sizeof(T);
+        if(!SetFilePointerEx(file,pos,nullptr,FILE_BEGIN))return -1;
+        if(decode<T,400>(file,size_t(right-left),scale,zero,out+50*row+(left-x))<0)return -2;
+    }
+    return 0;
+}
+extern "C" __declspec(dllexport) int read_fits_roi(HANDLE file,int64_t offset,int bits,int w,int h,
+    int x,int y,float scale,float zero,float* out) {
+    if(!out||w<=0||h<=0||offset<0||!std::isfinite(scale)||!std::isfinite(zero))return -1;
+    switch(bits) {
+        case 8:return crop<uint8_t>(file,offset,w,h,x,y,scale,zero,out);
+        case 16:return crop<int16_t>(file,offset,w,h,x,y,scale,zero,out);
+        case 32:return crop<int32_t>(file,offset,w,h,x,y,scale,zero,out);
+        case 64:return crop<int64_t>(file,offset,w,h,x,y,scale,zero,out);
+        case -32:return crop<float>(file,offset,w,h,x,y,scale,zero,out);
+        case -64:return crop<double>(file,offset,w,h,x,y,scale,zero,out);
+        default:return -3;
     }
 }
 
